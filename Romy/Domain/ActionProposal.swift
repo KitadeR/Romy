@@ -14,10 +14,12 @@ struct ProposalPlace: Equatable {
     let longitude: Double
     /// Apple's place ID, when the place came from Apple's search; it opens Apple's place card (photos, hours).
     let placeID: String?
+    /// 地図に登録された店のサイト。営業時間を確かめるときだけ使い、保存しない。
+    let website: URL?
 
     init(
         name: String, address: String? = nil, category: String = "none", latitude: Double, longitude: Double,
-        placeID: String? = nil
+        placeID: String? = nil, website: URL? = nil
     ) {
         self.name = name
         self.address = address
@@ -25,6 +27,7 @@ struct ProposalPlace: Equatable {
         self.latitude = latitude
         self.longitude = longitude
         self.placeID = placeID
+        self.website = website
     }
 
     var location: CLLocation { CLLocation(latitude: latitude, longitude: longitude) }

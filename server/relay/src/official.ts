@@ -5,7 +5,7 @@ const notOfficialHosts = [
   "asiayo.com", "agoda.com", "booking.com", "expedia.co.jp", "expedia.com", "hotels.com", "trip.com",
   "tripadvisor.jp", "tripadvisor.com", "travel.rakuten.co.jp", "jalan.net", "ikyu.com", "rurubu.travel",
   "knt.co.jp", "jtb.co.jp", "ana.co.jp", "jal.co.jp", "travel.yahoo.co.jp", "newt.net", "relux.jp",
-  "yukoyuko.net", "tabelog.com", "retty.me", "hotpepper.jp", "gnavi.co.jp", "google.com", "instagram.com",
+  "yukoyuko.net", "tabelog.com", "yelp.com", "yelp.co.jp", "retty.me", "hotpepper.jp", "gnavi.co.jp", "google.com", "instagram.com",
   "x.com", "twitter.com", "facebook.com", "kyoto-kankou.or.jp",
   // 個人ブログ・地図・まとめ記事（2026-11-19：note.comのブログやナビタイムが公式と判定された）。
   "note.com", "ameblo.jp", "hatenablog.com", "hatenablog.jp", "hatena.ne.jp", "navitime.co.jp", "mapion.co.jp",

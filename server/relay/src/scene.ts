@@ -1,4 +1,5 @@
-import { evidenceClosure, evidenceWindow, hoursCandidates } from "./hoursEvidence";
+import { evidenceClosure, evidenceWindow, hoursCandidates, hoursReaderInput } from "./hoursEvidence";
+import { openableSite, type OfficialPages } from "./officialPage";
 import type { Page } from "./searchReader";
 import { SearchPipelineError } from "./searchReader";
 import { isNeverOfficial } from "./official";
@@ -27,11 +28,13 @@ export interface Hours {
 }
 type SceneRequest = { session: string } & (
   { operation: "interpret"; text: string } |
-  { operation: "hours"; name: string; address: string; date: string; timeZone: string }
+  { operation: "hours"; name: string; address: string; date: string; timeZone: string; website?: string }
 );
 export interface SceneDeps extends Omit<Deps, "takeSession"> {
   interpret: SearchAI;
   takeSession: (session: string, operation: "interpret" | "hours") => Promise<boolean>;
+  /** 店の公式ページを直接読む。ない場合は検索だけで確かめる。 */
+  official?: { pages: OfficialPages; read: (instructions: string, input: string, schema: Record<string, unknown>, pages: Page[]) => Promise<string> };
 }
 export type HoursDecisionCode = "confirmed" | "name_mismatch" | "address_mismatch" | "date_mismatch"
   | "conflicting" | "no_official_source" | "invalid_hours" | "no_hours";
@@ -43,6 +46,8 @@ export interface HoursDiagnostic {
   cached?: boolean;
   foundPages?: number;
   matchedPages?: number;
+  /** 答えの出どころ。店の公式ページを直接読んだか、検索したか。 */
+  via?: "site" | "search";
 }
 export interface SceneReply {
   preferences?: Preferences;
@@ -66,7 +71,9 @@ export function parseScene(value: unknown): SceneRequest | null {
       || typeof body.timeZone !== "string" || body.timeZone.length > 80) return null;
   try { new Intl.DateTimeFormat("en", { timeZone: body.timeZone }); } catch { return null; }
   return { session: body.session, operation: "hours", name: body.name, address: body.address,
-    date: body.date, timeZone: body.timeZone };
+    date: body.date, timeZone: body.timeZone,
+    // 使えないURLでも確認自体は止めず、検索に進む。
+    website: typeof body.website === "string" ? openableSite(body.website)?.href : undefined };
 }
 
 export async function runScene(request: SceneRequest, device: string, deps: SceneDeps): Promise<SceneReply> {
@@ -75,7 +82,7 @@ export async function runScene(request: SceneRequest, device: string, deps: Scen
   if (request.operation === "hours") {
     // 決まった判定コードと件数だけを残す。入力・URL・ID・AIの応答はログに出さない。
     console.log(JSON.stringify({ event: "hours_result", code: reply.diagnostic?.code ?? "internal_error",
-      cached: reply.diagnostic?.cached ?? false, foundPages: reply.diagnostic?.foundPages,
+      cached: reply.diagnostic?.cached ?? false, via: reply.diagnostic?.via, foundPages: reply.diagnostic?.foundPages,
       matchedPages: reply.diagnostic?.matchedPages, ms: Date.now() - started }));
   }
   return reply;
@@ -88,13 +95,22 @@ async function runSceneRequest(request: SceneRequest, device: string, deps: Scen
   const day = japanDay(now);
   // 営業時間は当日・店舗・タイムゾーン単位。希望文の解釈は共有保存しない。
   const key = request.operation === "hours"
-    ? "hours:evidence-v1:" + normalize(request.name + "|" + request.address) + "|" + request.date + "|" + request.timeZone : null;
+    ? "hours:evidence-v2:" + normalize(request.name + "|" + request.address) + "|" + request.date + "|" + request.timeZone
+      // 別のURLを読んだ結果を、同じ店名のほかの人に見せない。
+      + "|" + (request.website ?? "") : null;
   if (key) {
     const cached = await deps.store.getCheck(key, now.getTime());
     if (cached?.hours) return { hours: cached.hours, diagnostic: {
       code: cached.hours.diagnostic ?? (cached.hours.status === "official" ? "confirmed" : "cached_unknown"), cached: true,
     } };
   }
+  // 同じ日の店舗情報だけを短時間共有する。臨時休業・日付またぎを別日の結果で埋めない。
+  const keep = async (hours: Hours) => {
+    if (key) await deps.store.putCheck(key, "hours", {
+      status: hours.status, conditions: [], locker: "unknown", sources: hours.sources,
+      checkedAt: hours.checkedAt, hours,
+    }, now.getTime() + (hours.status === "official" ? 3_600_000 : 300_000));
+  };
   const search = request.operation === "hours";
   if (search && !await deps.store.takeSearch(device, day, deps.limits.deviceDaily)) return fail("limit", "device_limit");
   if (!await deps.store.reserve(day, deps.limits.reserveUSD, deps.limits.globalUSD)) {
@@ -108,11 +124,18 @@ async function runSceneRequest(request: SceneRequest, device: string, deps: Scen
       return fail("limit", "session_limit");
     }
     spent = deps.limits.reserveUSD;
+    if (request.operation === "hours" && request.website && deps.official) {
+      const hours = await hoursOnSite(request, request.website, deps.official, now);
+      // 公式ページの中で食い違うときは、検索の抜粋の片方だけを見て断定しないよう、ここで未確認にする。
+      if (hours && (hours.status === "official" || hours.diagnostic === "conflicting")) {
+        spent = 0;
+        await keep(hours);
+        return { hours, diagnostic: { code: hours.diagnostic ?? "internal_error", cached: false, via: "site" } };
+      }
+    }
     const answer = request.operation === "interpret"
       ? await deps.interpret(intakeInstructions, request.text, intakeSchema)
-      : await deps.search(hoursInstructions, JSON.stringify({
-          name: request.name, address: request.address, date: request.date, timeZone: request.timeZone,
-        }), hoursSchema, { query: `${request.name} ${request.address} 営業時間`, mention: request.name, hoursEvidence: true });
+      : await deps.search(hoursInstructions, hoursInput(request), hoursSchema, { query: `${request.name} ${request.address} 営業時間`, mention: request.name, hoursEvidence: true });
     spent = answer.costUSD ?? deps.limits.reserveUSD;
     const json = jsonIn(answer.text);
     const counts = answer.diagnostic ? {
@@ -129,14 +152,8 @@ async function runSceneRequest(request: SceneRequest, device: string, deps: Scen
       return preferences ? { preferences } : { reason: "error" };
     }
     const hours = decideHours(request, json, answer.urls, now, answer.pages ?? []);
-    if (key) {
-      // 同じ日の店舗情報だけを短時間共有する。臨時休業・日付またぎを別日の結果で埋めない。
-      await deps.store.putCheck(key, "hours", {
-        status: hours.status, conditions: [], locker: "unknown", sources: hours.sources,
-        checkedAt: hours.checkedAt, hours,
-      }, now.getTime() + (hours.status === "official" ? 3_600_000 : 300_000));
-    }
-    return { hours, diagnostic: { code: hours.diagnostic ?? "internal_error", ...counts, cached: false } };
+    await keep(hours);
+    return { hours, diagnostic: { code: hours.diagnostic ?? "internal_error", ...counts, cached: false, via: "search" } };
   } catch (error) {
     // HTTP状態などの失敗種別だけを残す。希望文・店名・住所・応答本文はログに出さない。
     const kind = error instanceof Error && /^perplexity \d{3}$/.test(error.message)
@@ -147,6 +164,25 @@ async function runSceneRequest(request: SceneRequest, device: string, deps: Scen
     await deps.store.settle(day, deps.limits.reserveUSD, spent);
     await deps.store.sweep(japanDay(new Date(now.getTime() - 7 * 86_400_000)), now.getTime());
   }
+}
+
+type HoursRequest = Extract<SceneRequest, { operation: "hours" }>;
+
+/** 「平日」「土日祝」を選べるよう、曜日はコードで計算して渡す。 */
+function hoursInput(request: HoursRequest): string {
+  const weekday = "日月火水木金土"[new Date(request.date + "T00:00:00Z").getUTCDay()];
+  return JSON.stringify({ name: request.name, address: request.address, date: request.date, weekday, timeZone: request.timeZone });
+}
+
+/** 店の公式ページだけで判定する。読めない・答えが崩れたときはnullにして、検索に進む。 */
+async function hoursOnSite(request: HoursRequest, website: string, official: NonNullable<SceneDeps["official"]>, now: Date): Promise<Hours | null> {
+  try {
+    const pages = await official.pages(website, request.name, request.address);
+    if (!pages.length) return null;
+    const read = hoursReaderInput(hoursInput(request), pages);
+    const json = jsonIn(await official.read(hoursInstructions, read.input, hoursSchema, read.pages));
+    return json ? decideHours(request, json, pages.map(page => page.url), now, pages) : null;
+  } catch { return null; }
 }
 
 export function parsePreferences(body: Record<string, unknown>): Preferences | null {
@@ -196,13 +232,15 @@ export function decideHours(request: { name: string; address: string; date: stri
     return unknown("invalid_hours");
   }
   const candidates = hoursCandidates(pages);
+  const used = new Set<string>();
   for (const value of body.windows) {
     const candidate = value && typeof value === "object"
       ? candidates.windows.find(item => item.id === (value as Record<string, unknown>).hoursID) : undefined;
     // 出典と同じく、非公式ページの候補は捨て、確認できた公式の営業区間は残す。
     if (candidate && !sources.some(source => source.url === candidate.url)) continue;
     const window = evidenceWindow(value, request.name, request.address, sources.map(source => source.url), pages);
-    if (!window) return unknown("invalid_hours");
+    if (!window || !candidate) return unknown("invalid_hours");
+    used.add(candidate.url);
     const existing = result.windows.find(value => value.start === window.start && value.end === window.end);
     if (existing) {
       if (existing.lastOrder !== undefined && window.lastOrder !== undefined && existing.lastOrder !== window.lastOrder) return unknown("conflicting");
@@ -213,7 +251,9 @@ export function decideHours(request: { name: string; address: string; date: stri
     }
   }
   if (body.closed ? result.windows.length !== 0 : result.windows.length === 0) return unknown(body.closed ? "invalid_hours" : "no_hours");
-  return { ...result, status: "official", closed: body.closed, diagnostic: "confirmed" };
+  if (body.closed) used.add(String((body.closureEvidence as Record<string, unknown>).url));
+  // 根拠として見せるのは、時刻か休業を実際に採ったページだけにする。
+  return { ...result, sources: sources.filter(source => used.has(source.url)), status: "official", closed: body.closed, diagnostic: "confirmed" };
 }
 
 const intakeInstructions = [

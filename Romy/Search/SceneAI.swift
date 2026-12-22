@@ -11,19 +11,31 @@ struct SceneAI {
             await OnDeviceIntake.interpret(text)
         },
         hours: { place, date, session in
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy-MM-dd"
             guard let address = place.address, !address.isEmpty else {
                 HoursDiagnostics.record(.missingAddress)
                 return nil
             }
-            return await FactRelay.shared.scene([
-                "operation": "hours", "name": place.name, "address": address,
-                "date": formatter.string(from: date), "timeZone": TimeZone.current.identifier
-            ], session: session)?.hours
+            return await FactRelay.shared.scene(
+                hoursFields(place, address: address, date: date), session: session
+            )?.hours
         }
     )
+
+    /// 営業時間の確認で送る項目。店のサイトがあれば、中継が検索より先にそのページを読む。
+    static func hoursFields(
+        _ place: ProposalPlace, address: String, date: Date, timeZone: TimeZone = .current
+    ) -> [String: String] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        var fields = [
+            "operation": "hours", "name": place.name, "address": address,
+            "date": formatter.string(from: date), "timeZone": timeZone.identifier
+        ]
+        fields["website"] = place.website?.absoluteString
+        return fields
+    }
 }
 
 struct SceneAIReply: Decodable {

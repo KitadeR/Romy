@@ -1,8 +1,9 @@
 import { parseScene, runScene } from "./scene";
 import { japanDay, runCheck } from "./check";
 import { isKind } from "./kinds";
-import { perplexity } from "./perplexity";
-import { searchAndRead, type Reader } from "./searchReader";
+import { perplexity, type SearchAI } from "./perplexity";
+import { officialPages } from "./officialPage";
+import { readExcerpts, searchAndRead, SearchPipelineError, type Reader } from "./searchReader";
 import { D1Store } from "./store";
 import { tokenAllows } from "./token";
 import type { CheckRequest, CheckResponse } from "./types";
@@ -40,7 +41,7 @@ export default {
     if (url.pathname === "/v1/scene") {
       const scene = parseScene(value);
       if (!scene) return new Response("Bad request", { status: 400 });
-      if (!env.PERPLEXITY_API_KEY) {
+      if (!env.PERPLEXITY_API_KEY && !(scene.operation === "hours" && scene.website)) {
         if (scene.operation === "hours") {
           console.log(JSON.stringify({ event: "hours_result", code: "api_unconfigured", cached: false }));
           return Response.json({ reason: "error", diagnostic: { code: "api_unconfigured" } });
@@ -49,8 +50,11 @@ export default {
       }
       const reply = await runScene(scene, device, {
         store, takeSession,
-        search: searchAndRead(env.PERPLEXITY_API_KEY, env.AI),
-        interpret: perplexity(env.PERPLEXITY_API_KEY, fetch, { intake: true, retrySchema: false }),
+        search: env.PERPLEXITY_API_KEY ? searchAndRead(env.PERPLEXITY_API_KEY, env.AI) : unconfigured,
+        interpret: env.PERPLEXITY_API_KEY
+          ? perplexity(env.PERPLEXITY_API_KEY, fetch, { intake: true, retrySchema: false }) : unconfigured,
+        official: { pages: officialPages((input, init) => fetch(input, init)),
+          read: (instructions, input, schema, pages) => readExcerpts(env.AI, instructions, input, schema, pages) },
         limits: { deviceDaily: Number(env.DEVICE_DAILY_SEARCHES), globalUSD: Number(env.GLOBAL_DAILY_USD),
           reserveUSD: Number(env.RESERVE_USD) },
         now: () => new Date(),
@@ -81,6 +85,9 @@ export default {
     return Response.json(result);
   },
 };
+
+/// Without a search key only the shop's own page can be read.
+const unconfigured: SearchAI = async () => { throw new SearchPipelineError("api_unconfigured"); };
 
 function parse(value: unknown): CheckRequest | null {
   if (typeof value !== "object" || value === null) return null;
