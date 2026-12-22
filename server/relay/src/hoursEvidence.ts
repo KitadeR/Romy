@@ -78,7 +78,8 @@ interface WindowCandidate extends ClockCandidate { start: number; end: number }
 interface LastOrderCandidate extends ClockCandidate { minutes: number }
 
 // 候補の位置（offset）はこの表記を基準にする。AIへの埋め込みも同じ表記に対して行う。
-const readable = (snippet: string) => snippet.normalize("NFKC").replace(/\*\*/g, "");
+// 「pm6 :00」のような時と分の間の空白は詰める。読めないと、通しの営業時間の代わりにモーニングだけが候補に残る。
+const readable = (snippet: string) => snippet.normalize("NFKC").replace(/\*\*/g, "").replace(/(?<=(?<!\d)\d{1,2}) +(?=:\d{2}(?!\d))/g, "");
 
 /** 候補は検索抜粋の原文から作る。AIが生成した引用や分数は使わない。 */
 export function hoursCandidates(pages: Page[]): { windows: WindowCandidate[]; lastOrders: LastOrderCandidate[] } {
@@ -181,6 +182,12 @@ export function branchName(name: string): string {
   return /.[店館]/u.test(last) ? normalize(last) : "";
 }
 
+/** 持ち帰りの売り場だけの時間か。店内が休業中でも書かれていることがあり、座って休める時間とは言えない。 */
+function takeoutOnly(text: string, window: WindowCandidate): boolean {
+  const label = text.slice(Math.max(0, window.offset - 30), window.offset);
+  return /(?:テイクアウト|持ち帰り|デリバリー|宅配)[^\n。)]{0,12}\s*$/u.test(label) && !/店内|イートイン/u.test(label);
+}
+
 /** 時間帯の何文字前まで店名を探すか。 */
 const NAME_REACH = 400;
 
@@ -253,7 +260,8 @@ export function evidenceWindow(value: unknown, name: string, address: string, of
   const selected = candidates.windows.find(value => value.id === hoursID && officialURLs.includes(value.url));
   if (!selected) return null;
   const page = pages[selected.pageIndex];
-  if (!namesWindow(name, address, { title: page.title, text: readable(page.snippet) }, selected, candidates.windows)) return null;
+  const text = readable(page.snippet);
+  if (takeoutOnly(text, selected) || !namesWindow(name, address, { title: page.title, text }, selected, candidates.windows)) return null;
   const orders = candidates.lastOrders.filter(order => adjacentOrder(selected, order, candidates.windows));
   const minutes = orders.map(order => order.minutes < selected.start && selected.end > 1440 ? order.minutes + 1440 : order.minutes);
   if (minutes.some(value => value < selected.start || value > selected.end)) return null;
