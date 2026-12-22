@@ -152,6 +152,7 @@ struct ActionSceneSheet: View {
                 notice { HStack(spacing: 8) { ProgressView().controlSize(.mini); Text("候補を絞り直しています") } }
             }
             if let message = model.refinementMessage { notice { Text(message) } }
+            if let message = model.luggageMessage { notice { Text(message) } }
             if model.noteFailed { notice { Text("一言を読み取れませんでした。状態の条件で探しています。") } }
             if !model.preferences.unhandled.isEmpty {
                 notice { Text("未反映：" + model.preferences.unhandled.joined(separator: "・")) }
@@ -239,7 +240,8 @@ struct ActionSceneSheet: View {
         }
         if model.ways.isEmpty {
             message(model.searchFailed || model.routeFailed ? "案を作れませんでした" : "条件に合う案は見つかりませんでした",
-                    detail: "今の状態と次の固定の予定を守る範囲で探しました。") {
+                    detail: ["今の状態と次の固定の予定を守る範囲で探しました。", model.luggageMessage.map { $0 + "。" }]
+                        .compactMap(\.self).joined()) {
                 action("状態を選び直す") { editStates = true }
             }
         }

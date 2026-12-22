@@ -182,7 +182,7 @@ struct SceneWaySummary: View {
                         Text(DaySchedule.clock(step.kind == .next ? input.endMinutes : step.startMinutes))
                             .font(Theme.latin(13, .bold)).frame(minWidth: 48, alignment: .leading)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("\(step.kind.emoji) \(step.title)\(step.isUnknown ? " ？" : "")")
+                            Text("\(step.kind.emoji) \(stepTitle(step))\(step.isUnknown ? " ？" : "")")
                                 .font(Theme.jp(15, .medium))
                             if step.kind == .rest || step.kind == .eat {
                                 Button(step.kind == .eat ? "別の食事先を探す" : "別のカフェを探す") {
@@ -213,6 +213,11 @@ struct SceneWaySummary: View {
             AppleMapItemDetail(item: card.item) { appleCard = nil }
                 .presentationDetents([.medium, .large])
         }
+    }
+
+    /// 同じロッカーが2回並ぶので、預けるのか受け取るのかを書く。
+    private func stepTitle(_ step: SceneStep) -> String {
+        step.kind == .lockerDrop || step.kind == .lockerPickUp ? step.planTitle : step.title
     }
 
     /// 「写真・営業時間を見る」: Apple's own place card, where the place's photos and hours are.

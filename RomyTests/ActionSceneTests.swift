@@ -158,6 +158,48 @@ struct ActionSceneTests {
         #expect(ways.allSatisfy { way in !way.steps.contains { [.dropLuggage, .lockerDrop].contains($0.kind) } })
     }
 
+    private func withoutStay(
+        _ states: Set<ActionState>, strength: TiredStrength? = nil, end: SceneInput.End = .chosen
+    ) -> SceneInput {
+        SceneInput(nowMinutes: 14 * 60, origin: origin, stay: nil, end: end, endMinutes: 15 * 60 + 30,
+                   states: states, strength: strength)
+    }
+
+    @Test func heavyLuggageLooksForALockerWithoutAStay() async throws {
+        let ways = await ActionScene.build(withoutStay([.heavyLuggage]), search: search, walking: walking)
+        let locker = try #require(ways.first { $0.reason == .lockerWithoutStay })
+        #expect(locker.steps.map(\.kind) == [.lockerDrop, .rest, .lockerPickUp])
+        #expect(locker.steps.last?.leaveMinutes == 15 * 60 + 30)
+        #expect(locker.fits)
+        // 空きが分からない案は先頭にしない。
+        #expect(ways.first?.reason == .leastWalk)
+    }
+
+    @Test func theLockerWayReachesTheNextPlanWithTheLuggage() async throws {
+        let input = withoutStay([.heavyLuggage], end: .plan(title: "お店", place: dinner))
+        let ways = await ActionScene.build(input, search: search, walking: walking)
+        let locker = try #require(ways.first { $0.reason == .lockerWithoutStay })
+        #expect(locker.steps.map(\.kind) == [.lockerDrop, .rest, .lockerPickUp, .next])
+        #expect(locker.slackMinutes >= ActionGap.marginMinutes)
+    }
+
+    @Test func noLockerWithoutHeavyLuggageOrWhenOnlyOneStopIsAllowed() async {
+        for input in [withoutStay([.tired], strength: .quite), withoutStay([.tired, .heavyLuggage], strength: .very)] {
+            let ways = await ActionScene.build(input, search: search, walking: walking)
+            #expect(!ways.isEmpty)
+            #expect(!ways.contains { $0.reason == .lockerWithoutStay })
+        }
+    }
+
+    @Test(arguments: [
+        ("コインロッカー JR西日本-京都駅 烏丸中央東", true), ("ASTY京都 コインロッカー", true),
+        ("ICOCAコインロッカー 京都駅0番ホームB", false), ("宅配ロッカー", false),
+        ("充レン 元町駅 東改札外 コインロッカー横(上)", false), ("手荷物一時預かり所", false)
+    ])
+    func onlyLockersOutsideTheGateCount(name: String, expected: Bool) {
+        #expect(ActionScene.isCoinLocker(place(name, east: 0)) == expected)
+    }
+
     @Test func veryTiredAddsOnlyOnePlace() async {
         let ways = await ActionScene.build(
             input([.tired, .heavyLuggage], strength: .very), search: search, walking: walking

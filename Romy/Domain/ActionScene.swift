@@ -45,7 +45,7 @@ struct SceneInput {
 struct SceneWay: Equatable {
     /// The headline that says why this way (Figma 25 3版: the reason is the title).
     enum Reason: Equatable {
-        case dropFirst, dropIfAllowed, leastWalk, otherSeat, locker, stayNow
+        case dropFirst, dropIfAllowed, leastWalk, otherSeat, locker, lockerWithoutStay, stayNow
 
         var headline: String {
             switch self {
@@ -54,6 +54,7 @@ struct SceneWay: Equatable {
             case .leastWalk: "歩くのは最小で、座ってゆっくり"
             case .otherSeat: "ほかの店で座って休む"
             case .locker: "宿に頼らず、駅で荷物を預ける"
+            case .lockerWithoutStay: "ロッカーに預けて、身軽に休む"
             case .stayNow: "すぐ宿に入って休む"
             }
         }
@@ -146,7 +147,6 @@ enum ActionScene {
         let seat = seatChip(for: input)
         let seatKind: SceneStep.Kind = seat.activity == .eat ? .eat : .rest
         let nearHereOnly = input.strength?.restsNearHereOnly ?? false
-        let maxAdded = input.strength?.maxAddedPlaces ?? 2
 
         let seatsHere = await ActionCandidates.gather(
             for: seat, near: input.origin, radiusMeters: radius,
@@ -159,7 +159,7 @@ enum ActionScene {
             if input.hasHeavyLuggage {
                 let context = Context(
                     input: input, stay: stay, seat: seat, seatKind: seatKind, seatsHere: seatsHere, least: least,
-                    radius: radius, nearHereOnly: nearHereOnly, maxAdded: maxAdded, search: search
+                    radius: radius, nearHereOnly: nearHereOnly, search: search
                 )
                 plans += await luggageWays(context, known: await luggageCheck(stay.place))
             }
@@ -174,6 +174,12 @@ enum ActionScene {
             let least = leastDetour(seatsHere, from: input.origin, to: input.next?.place ?? input.origin)
             for (index, place) in ordered(seatsHere, least: least).enumerated() {
                 plans.append((index == 0 ? .leastWalk : .otherSeat, [Planned(seatKind, place.name, place)]))
+            }
+            // 宿が旅程になくても、荷物は重い。預け先としてロッカーを探す。
+            if input.hasHeavyLuggage, let steps = await lockerSteps(
+                input, seatsHere: seatsHere, seatKind: seatKind, radius: radius, search: search
+            ) {
+                plans.append((.lockerWithoutStay, steps))
             }
         }
 
@@ -245,7 +251,6 @@ enum ActionScene {
         let least: ProposalPlace?
         let radius: Double
         let nearHereOnly: Bool
-        let maxAdded: Int
         let search: CandidateSearch
     }
 
@@ -270,20 +275,47 @@ enum ActionScene {
                 Planned(.checkIn, stay.title, stay.place)
             ]))
         }
-        guard context.maxAdded >= 2, !context.nearHereOnly else { return plans }
-        let lockers = await ActionCandidates.gather(
-            for: lockerChip, near: context.input.origin, radiusMeters: context.radius, search: context.search
-        ).places
-        if let locker = lockers.first,
-           let byLocker = context.seatsHere.min(by: { locker.meters(to: $0) < locker.meters(to: $1) }) {
-            plans.append((.locker, [
-                Planned(.lockerDrop, locker.name, locker, unknown: true),
-                Planned(context.seatKind, byLocker.name, byLocker),
-                Planned(.lockerPickUp, locker.name, locker),
-                Planned(.checkIn, stay.title, stay.place)
-            ]))
+        if let steps = await lockerSteps(
+            context.input, seatsHere: context.seatsHere, seatKind: context.seatKind,
+            radius: context.radius, search: context.search
+        ) {
+            plans.append((.locker, steps + [Planned(.checkIn, stay.title, stay.place)]))
         }
         return plans
+    }
+
+    /// ロッカーに預け、その近くで休み、受け取るまで。空きは分からないので「？」を付ける。
+    private static func lockerSteps(
+        _ input: SceneInput, seatsHere: [ProposalPlace], seatKind: SceneStep.Kind, radius: Double,
+        search: CandidateSearch
+    ) async -> [Planned]? {
+        guard looksForLocker(input.strength) else { return nil }
+        let found = await ActionCandidates.gather(
+            for: lockerChip, near: input.origin, radiusMeters: radius, search: search
+        ).places
+        guard let locker = found.first(where: { isCoinLocker($0) }),
+              let seat = seatsHere.min(by: { locker.meters(to: $0) < locker.meters(to: $1) }) else { return nil }
+        return [
+            Planned(.lockerDrop, locker.name, locker, unknown: true),
+            Planned(seatKind, seat.name, seat),
+            Planned(.lockerPickUp, locker.name, locker)
+        ]
+    }
+
+    /// ロッカーに寄ると立ち寄りが2か所になるので、1か所までの段では探さない。
+    static func looksForLocker(_ strength: TiredStrength?) -> Bool {
+        (strength?.maxAddedPlaces ?? 2) >= 2 && !(strength?.restsNearHereOnly ?? false)
+    }
+
+    /// 地図の「コインロッカー」には、荷物を預けられないものや、改札の中のものも混ざる。
+    static func isCoinLocker(_ place: ProposalPlace) -> Bool {
+        let name = place.name
+        guard name.contains("ロッカー") else { return false }
+        // 宅配の受け取り、充電器や傘の貸し出し（「コインロッカー横」など、場所の説明に名前が出る）。
+        let others = ["宅配", "Amazon", "PUDO", "はこぽす", "充レン", "アイカサ", "ロッカー横", "ロッカー付近"]
+        // 改札の中は、入場しないと使えない。
+        let insideGate = ["ホーム", "改札内"]
+        return !(others + insideGate).contains { name.contains($0) }
     }
 
     struct Planned {

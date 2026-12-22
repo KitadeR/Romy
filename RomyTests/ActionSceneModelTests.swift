@@ -110,4 +110,51 @@ struct ActionSceneModelTests {
         #expect(!model.replace(choice))
         #expect(model.ways.first?.way == option.way)
     }
+
+    private func luggageModel(
+        strength: TiredStrength? = nil, lockers: [ProposalPlace], walk: Int = 2
+    ) async -> ActionSceneModel {
+        let cafe = ProposalPlace(name: "カフェ", latitude: 35.0003, longitude: 135)
+        let routes = SceneRoutes { _, destination in
+            SceneRoute(minutes: destination.name.contains("ロッカー") ? walk : 2, polyline: MKPolyline())
+        }
+        let states: Set<ActionState> = strength == nil ? [.heavyLuggage] : [.heavyLuggage, .tired]
+        var scene = request(states: states)
+        scene = SceneRequest(id: scene.id, plans: scene.plans, states: states, strength: strength)
+        let model = ActionSceneModel(request: scene, routes: routes, search: { query in
+            query.text == ActionScene.lockerChip.query ? lockers : [cafe]
+        })
+        await model.refresh(origin: origin, nowMinutes: 840, usesPlanPlace: true)
+        return model
+    }
+
+    @Test func saysWhyThereIsNoWayToLeaveTheLuggage() async {
+        let locker = ProposalPlace(name: "駅のコインロッカー", latitude: 35.0005, longitude: 135)
+        let found = await luggageModel(lockers: [locker])
+        #expect(found.ways.contains { $0.way.reason == .lockerWithoutStay })
+        #expect(found.luggageMessage == nil)
+        let none = await luggageModel(lockers: [])
+        #expect(!none.ways.isEmpty)
+        #expect(none.luggageMessage == "地図では、近くにコインロッカーが見つかりませんでした")
+        let far = await luggageModel(strength: .quite, lockers: [locker], walk: 9)
+        #expect(far.luggageMessage == "ロッカーは、歩ける範囲にありませんでした")
+        let tired = await luggageModel(strength: .very, lockers: [locker])
+        #expect(tired.luggageMessage == "歩く量を減らすため、ロッカーは探していません")
+    }
+
+    @Test func aFailedSearchIsNotReportedAsNoLocker() async {
+        let cafe = ProposalPlace(name: "カフェ", latitude: 35.0003, longitude: 135)
+        let model = ActionSceneModel(
+            request: request(states: [.heavyLuggage]),
+            routes: SceneRoutes { _, _ in SceneRoute(minutes: 2, polyline: MKPolyline()) },
+            search: { query in
+                if query.text == ActionScene.lockerChip.query { throw URLError(.notConnectedToInternet) }
+                return [cafe]
+            }
+        )
+        await model.refresh(origin: origin, nowMinutes: 840, usesPlanPlace: true)
+        #expect(!model.ways.isEmpty)
+        #expect(model.searchFailed)
+        #expect(model.luggageMessage == nil)
+    }
 }
