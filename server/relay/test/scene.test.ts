@@ -169,3 +169,49 @@ it("原文照合前のキャッシュを再利用せず、原文や抜粋をア�
   expect(JSON.stringify(reply)).not.toContain("quote");
   expect(JSON.stringify(reply)).not.toContain("snippet");
 });
+
+describe("店の公式ページを先に読む", () => {
+  const website = "https://cafe.example.jp/kobe";
+  const asked = { ...shop, website };
+  const withSite = (text: string | Error, found = pages, search?: string) => {
+    const made = makeDeps(search);
+    const read = vi.fn(async (..._: unknown[]) => { if (text instanceof Error) throw text; return text; });
+    made.deps.official = { pages: async () => found, read };
+    return { ...made, read };
+  };
+  it("使えるURLだけを受け取り、使えないURLでも確認は続ける", () => {
+    expect(parseScene(asked)).toMatchObject({ website });
+    for (const value of ["http://127.0.0.1/", "https://tabelog.com/a", 3]) {
+      expect(parseScene({ ...shop, website: value })).toMatchObject({ operation: "hours", website: undefined });
+    }
+  });
+  it("公式ページで確定したら検索せず、費用も使わない", async () => {
+    const { deps, read, searches, store } = withSite(JSON.stringify(official));
+    const reply = await runScene(asked, "device-1", deps);
+    expect(reply).toMatchObject({ hours: { status: "official", windows: [{ start: 600, end: 1200, lastOrder: 1140 }] }, diagnostic: { via: "site" } });
+    expect(searches()).toBe(0);
+    expect(read.mock.calls[0][1]).toContain('"weekday":"火"');
+    expect((await runScene(asked, "device-2", deps)).diagnostic?.cached).toBe(true);
+    expect((await runScene({ ...asked, website: website + "/other" }, "device-3", deps)).diagnostic?.cached).toBe(false);
+    expect(store).toBeDefined();
+  });
+  it("読めない・決まらない・AIが失敗したときは検索に回す", async () => {
+    for (const made of [withSite("", []), withSite(JSON.stringify({ ...official, windows: [] }), pages, JSON.stringify(official)),
+      withSite(new Error("AI"), pages, JSON.stringify(official)), withSite("壊れた答え", pages, JSON.stringify(official))]) {
+      const reply = await runScene(asked, "device-1", made.deps);
+      expect(reply.diagnostic?.via).toBe("search");
+      expect(made.searches()).toBe(1);
+    }
+  });
+  it("公式ページの中の食い違いは、検索で片方に決めず未確認にする", async () => {
+    const { deps, searches } = withSite(JSON.stringify({ ...official, conflicting: true }));
+    expect(await runScene(asked, "device-1", deps)).toMatchObject({ hours: { status: "unknown" }, diagnostic: { code: "conflicting", via: "site" } });
+    expect(searches()).toBe(0);
+  });
+});
+
+it("根拠として返すのは、時刻を採ったページだけにする", () => {
+  const extra = { url: "https://cafe.example.jp/news", title: "お知らせ", snippet: "催し" };
+  const body = { ...official, sources: [...official.sources, { url: extra.url, title: extra.title, official: true }] };
+  expect(decideHours(shop, body, [url, extra.url], now, [...pages, extra]).sources.map(source => source.url)).toEqual([url]);
+});

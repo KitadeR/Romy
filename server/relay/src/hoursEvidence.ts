@@ -83,7 +83,8 @@ const readable = (snippet: string) => snippet.normalize("NFKC").replace(/\*\*/g,
 /** 候補は検索抜粋の原文から作る。AIが生成した引用や分数は使わない。 */
 export function hoursCandidates(pages: Page[]): { windows: WindowCandidate[]; lastOrders: LastOrderCandidate[] } {
   const windows: WindowCandidate[] = [], lastOrders: LastOrderCandidate[] = [];
-  const token = String.raw`(?:(?:前日|翌日|翌)\s*)?(?:(?:午前|午後|am|pm)\s*)?\d{1,2}(?::\d{2}|時(?:\d{1,2}分|半)?)(?:\s*(?:am|pm))?`;
+  // 「祝前日」「休前日」「祝日の前日」は曜日の区分。日付またぎの「前日18:00」と読むと、開店が0時になる。
+  const token = String.raw`(?:(?:(?<![祝休日の])前日|翌日|翌)\s*)?(?:(?:午前|午後|am|pm)\s*)?\d{1,2}(?::\d{2}|時(?:\d{1,2}分|半)?)(?:\s*(?:am|pm))?`;
   const time = `(?:${token}|\\d{1,2}\\s*(?:am|pm))`;
   for (const [pageIndex, page] of pages.entries()) {
     const text = readable(page.snippet);
@@ -154,23 +155,94 @@ function containsAddress(text: string, core: string): boolean {
   return false;
 }
 
+// 同じ店の時間帯どうしをつなぐ語。店名・見出し・住所・電話など、これ以外の文字が残れば別の店の可能性がある。
+const HOURS_GLUE = new RegExp([
+  // 「(L.O.21:45)」「(茶房 18:00 ラストオーダー)」のような、LOの補足。店や館の名前を含むものは除く。
+  String.raw`\([^()\n店館]{0,30}(?:L\.?O|ラストオーダー|Last\s*Order)[^()\n店館]{0,30}\)`,
+  String.raw`(?:L\.?O\.?|ラストオーダー|Last\s*Order)\s*:?\s*\d{1,2}(?::\d{2}|時(?:\d{1,2}分|半)?)`,
+  "ランチ(?:タイム)?|ディナー(?:タイム)?|モーニング|lunch|dinner|昼|夜|営業",
+  "平日|週末|全日|毎日|(?:祝日の|[祝休])前日|祝祭日|祝日|土日祝|[月火水木金土日](?:曜日?)?|祝",
+  String.raw`[\s・、,/|~〜\-–—:\[\]()]`,
+].join("|"), "giu");
+
+/** 直前の時間帯から同じ店の案内が続いているか。昼と夜、平日と土日を分けて書く店は、店名を時間帯ごとに繰り返さない。 */
+function continues(between: string): boolean {
+  // 区切りも見出しもなく時刻だけが並ぶ場合は、どの店の時間か分からない。
+  return between.length <= 120 && between.trim() !== "" && between.replace(HOURS_GLUE, "") === "";
+}
+
+/**
+ * 店名の末尾の支店名（「清水店」「本店」）。公式の一覧はブランド名を省いて支店名だけで書くことが多い。
+ * 「〇〇カフェ 京都」の「京都」は地名で、別の店や催しの案内にも出てくるため、手がかりにしない。
+ */
+export function branchName(name: string): string {
+  const parts = name.normalize("NFKC").trim().split(/\s+/u);
+  const last = parts.length > 1 ? parts[parts.length - 1] : "";
+  return /.[店館]/u.test(last) ? normalize(last) : "";
+}
+
+/** 時間帯の何文字前まで店名を探すか。 */
+const NAME_REACH = 400;
+
 /**
  * 支店の一覧ページで別支店の時間を選ばないよう、その営業時間の区切り（一つ前の営業時間の後ろから、最大400文字前まで）に
  * 店名・支店名・住所のどれかを求める。公式の一覧は「## 店名 → 説明 → 住所 → 営業時間」の順が多く、
  * 営業時間の後ろには次の店の見出しが続くため、後ろの文は見ない。タイトルに正式名があればそのページの営業時間とみなす。
+ * 同じ店の続きの時間帯は、一つ前の時間帯が指定店舗のものなら採用する。
  */
-function namesWindow(name: string, address: string, page: Page, window: WindowCandidate, windows: WindowCandidate[]): boolean {
+function namesWindow(name: string, address: string, page: { title: string; text: string }, window: WindowCandidate, windows: WindowCandidate[]): boolean {
   const full = normalize(name);
   if (normalize(page.title).includes(full)) return true;
-  const previous = windows.filter(value => value.pageIndex === window.pageIndex && value.offset < window.offset).at(-1);
-  const from = Math.max(previous ? previous.offset + previous.text.length : 0, window.offset - 400);
-  const raw = readable(page.snippet).slice(from, window.offset);
+  // 候補はページごとに出てくる順で並んでいる。
+  const before = windows[windows.indexOf(window) - 1];
+  const previous = before?.pageIndex === window.pageIndex ? before : undefined;
+  const from = Math.max(previous ? previous.offset + previous.text.length : 0, window.offset - NAME_REACH);
+  const raw = page.text.slice(from, window.offset);
   const block = normalize(raw);
-  const parts = name.normalize("NFKC").trim().split(/\s+/u);
-  // 末尾の支店名（「清水店」「本店」）。公式の一覧はブランド名を省いて支店名だけで書くことが多い。
-  const branch = parts.length > 1 ? normalize(parts[parts.length - 1]) : "";
+  const branch = branchName(name);
   const core = addressCore(address);
-  return block.includes(full) || (branch.length >= 2 && block.includes(branch)) || (core !== "" && containsAddress(raw, core));
+  if (block.includes(full) || (branch !== "" && block.includes(branch)) || (core !== "" && containsAddress(raw, core))) return true;
+  return previous !== undefined
+    && continues(page.text.slice(previous.offset + previous.text.length, window.offset))
+    && namesWindow(name, address, page, previous, windows);
+}
+
+/**
+ * ページ全文から、指定店舗の時間帯と休業の案内の前後だけを抜き出す（AIへの入力を短くするため）。
+ * 店名の照合は時間帯の前の文を見るので、その範囲は必ず残す。どちらもなければ空文字。
+ */
+export function hoursExcerpt(page: Page, name: string, address: string, limit = 4_000): string {
+  const text = readable(page.snippet);
+  const { windows } = hoursCandidates([page]);
+  const spans = windows
+    // 問い合わせの受付時間や、駅の出口・駐車場の利用時間は、店の営業時間ではない。
+    .filter(window => !/(?:受付|対応|利用|問い?合わ?せ)(?:可能)?時間[^\n]{0,10}$/u.test(text.slice(Math.max(0, window.offset - 30), window.offset))
+      && namesWindow(name, address, { title: page.title, text }, window, windows))
+    .map(window => ({ from: Math.max(0, window.offset - NAME_REACH), to: window.offset + window.text.length + 150 }));
+  const named = normalize(page.title).includes(normalize(name));
+  // 休業だけを知らせる文は、ページ自体が指定店舗のものである場合に限る。一覧では別の店の休業と区別できない。
+  if (spans.length || named) {
+    for (const match of text.matchAll(/定休|休業|店休|休館/gu)) {
+      if (named || spans.some(span => match.index >= span.from && match.index <= span.to + 200)) {
+        spans.push({ from: Math.max(0, match.index - 60), to: match.index + 100 });
+      }
+    }
+  }
+  spans.sort((a, b) => a.from - b.from);
+  const merged: typeof spans = [];
+  for (const span of spans) {
+    const last = merged.at(-1);
+    if (last && span.from <= last.to) last.to = Math.max(last.to, span.to);
+    else merged.push({ ...span });
+  }
+  let result = "";
+  for (const span of merged) {
+    const part = text.slice(span.from, span.to);
+    // 途中で切ると店名と時刻の対応が崩れるため、入りきらない部分は丸ごと外す。
+    if (result.length + part.length > limit) { if (!result) result = part.slice(0, limit); break; }
+    result += (result ? "\n…\n" : "") + part;
+  }
+  return result;
 }
 
 export function evidenceWindow(value: unknown, name: string, address: string, officialURLs: string[], pages: Page[]): HoursWindow | null {
@@ -181,7 +253,7 @@ export function evidenceWindow(value: unknown, name: string, address: string, of
   const selected = candidates.windows.find(value => value.id === hoursID && officialURLs.includes(value.url));
   if (!selected) return null;
   const page = pages[selected.pageIndex];
-  if (!namesWindow(name, address, page, selected, candidates.windows)) return null;
+  if (!namesWindow(name, address, { title: page.title, text: readable(page.snippet) }, selected, candidates.windows)) return null;
   const orders = candidates.lastOrders.filter(order => adjacentOrder(selected, order, candidates.windows));
   const minutes = orders.map(order => order.minutes < selected.start && selected.end > 1440 ? order.minutes + 1440 : order.minutes);
   if (minutes.some(value => value < selected.start || value > selected.end)) return null;

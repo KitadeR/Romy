@@ -37,7 +37,8 @@ struct SceneHoursSection: View {
                         ForEach(fact.sources, id: \.url) { source in
                             if let url = URL(string: source.url), ["https", "http"].contains(url.scheme) {
                                 Link(source.title ?? "確認した公式ページ", destination: url)
-                                    .font(Theme.jp(12)).frame(minHeight: 44)
+                                    .font(Theme.jp(12)).lineLimit(1).truncationMode(.tail)
+                                    .frame(minHeight: 44)
                             }
                         }
                     } else {

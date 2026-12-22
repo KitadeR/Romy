@@ -45,7 +45,7 @@ export function searchAndRead(key: string, reader: Reader, send: typeof fetch = 
 }
 
 export class SearchPipelineError extends Error {
-  constructor(readonly code: "search_failed" | "reader_failed", cause?: unknown) {
+  constructor(readonly code: "search_failed" | "reader_failed" | "api_unconfigured", cause?: unknown) {
     super(cause instanceof Error && /^perplexity \d{3}$/.test(cause.message) ? cause.message : code);
   }
 }
