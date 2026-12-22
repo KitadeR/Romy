@@ -83,7 +83,8 @@ const readable = (snippet: string) => snippet.normalize("NFKC").replace(/\*\*/g,
 /** 候補は検索抜粋の原文から作る。AIが生成した引用や分数は使わない。 */
 export function hoursCandidates(pages: Page[]): { windows: WindowCandidate[]; lastOrders: LastOrderCandidate[] } {
   const windows: WindowCandidate[] = [], lastOrders: LastOrderCandidate[] = [];
-  const token = String.raw`(?:(?:前日|翌日|翌)\s*)?(?:(?:午前|午後|am|pm)\s*)?\d{1,2}(?::\d{2}|時(?:\d{1,2}分|半)?)(?:\s*(?:am|pm))?`;
+  // 「祝前日」「休前日」「祝日の前日」は曜日の区分。日付またぎの「前日18:00」と読むと、開店が0時になる。
+  const token = String.raw`(?:(?:(?<![祝休日の])前日|翌日|翌)\s*)?(?:(?:午前|午後|am|pm)\s*)?\d{1,2}(?::\d{2}|時(?:\d{1,2}分|半)?)(?:\s*(?:am|pm))?`;
   const time = `(?:${token}|\\d{1,2}\\s*(?:am|pm))`;
   for (const [pageIndex, page] of pages.entries()) {
     const text = readable(page.snippet);
@@ -154,10 +155,27 @@ function containsAddress(text: string, core: string): boolean {
   return false;
 }
 
+// 同じ店の時間帯どうしをつなぐ語。店名・見出し・住所・電話など、これ以外の文字が残れば別の店の可能性がある。
+const HOURS_GLUE = new RegExp([
+  // 「(L.O.21:45)」「(茶房 18:00 ラストオーダー)」のような、LOの補足。店や館の名前を含むものは除く。
+  String.raw`\([^()\n店館]{0,30}(?:L\.?O|ラストオーダー|Last\s*Order)[^()\n店館]{0,30}\)`,
+  String.raw`(?:L\.?O\.?|ラストオーダー|Last\s*Order)\s*:?\s*\d{1,2}(?::\d{2}|時(?:\d{1,2}分|半)?)`,
+  "ランチ(?:タイム)?|ディナー(?:タイム)?|モーニング|lunch|dinner|昼|夜|営業",
+  "平日|週末|全日|毎日|(?:祝日の|[祝休])前日|祝祭日|祝日|土日祝|[月火水木金土日](?:曜日?)?|祝",
+  String.raw`[\s・、,/|~〜\-–—:\[\]()]`,
+].join("|"), "giu");
+
+/** 直前の時間帯から同じ店の案内が続いているか。昼と夜、平日と土日を分けて書く店は、店名を時間帯ごとに繰り返さない。 */
+function continues(between: string): boolean {
+  // 区切りも見出しもなく時刻だけが並ぶ場合は、どの店の時間か分からない。
+  return between.length <= 120 && between.trim() !== "" && between.replace(HOURS_GLUE, "") === "";
+}
+
 /**
  * 支店の一覧ページで別支店の時間を選ばないよう、その営業時間の区切り（一つ前の営業時間の後ろから、最大400文字前まで）に
  * 店名・支店名・住所のどれかを求める。公式の一覧は「## 店名 → 説明 → 住所 → 営業時間」の順が多く、
  * 営業時間の後ろには次の店の見出しが続くため、後ろの文は見ない。タイトルに正式名があればそのページの営業時間とみなす。
+ * 同じ店の続きの時間帯は、一つ前の時間帯が指定店舗のものなら採用する。
  */
 function namesWindow(name: string, address: string, page: Page, window: WindowCandidate, windows: WindowCandidate[]): boolean {
   const full = normalize(name);
@@ -170,7 +188,10 @@ function namesWindow(name: string, address: string, page: Page, window: WindowCa
   // 末尾の支店名（「清水店」「本店」）。公式の一覧はブランド名を省いて支店名だけで書くことが多い。
   const branch = parts.length > 1 ? normalize(parts[parts.length - 1]) : "";
   const core = addressCore(address);
-  return block.includes(full) || (branch.length >= 2 && block.includes(branch)) || (core !== "" && containsAddress(raw, core));
+  if (block.includes(full) || (branch.length >= 2 && block.includes(branch)) || (core !== "" && containsAddress(raw, core))) return true;
+  return previous !== undefined
+    && continues(readable(page.snippet).slice(previous.offset + previous.text.length, window.offset))
+    && namesWindow(name, address, page, previous, windows);
 }
 
 export function evidenceWindow(value: unknown, name: string, address: string, officialURLs: string[], pages: Page[]): HoursWindow | null {
