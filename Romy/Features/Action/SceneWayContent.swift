@@ -27,7 +27,12 @@ extension SceneWay {
 
     /// 店名の下の1行。店の種類・歩く時間・休める時間だけを見せ、手順は詳細で示す。
     var metricsText: String {
-        let kind = seatPlace == nil ? "宿" : seatKind == .eat ? "食事" : "カフェ"
+        if let meal = steps.first(where: { $0.kind == .eat }) {
+            // 宿で休む時間は食事に含めず、店で過ごす時間だけを見せる。
+            let stay = DurationText.text(minutes: meal.leaveMinutes - meal.startMinutes)
+            return "食事  ·  徒歩\(walkMinutes)分  ·  滞在 約\(stay)"
+        }
+        let kind = seatPlace == nil ? "宿" : "カフェ"
         return "\(kind)  ·  徒歩\(walkMinutes)分  ·  休憩 約\(DurationText.text(minutes: sitMinutes))"
     }
 

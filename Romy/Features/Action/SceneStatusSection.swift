@@ -27,7 +27,7 @@ struct SceneStatusSection: View {
                 Button("営業時間を調べる", action: onAllowHours)
                     .buttonStyle(.glass).font(Theme.jp(13, .medium)).frame(minHeight: 44)
             }
-            Text("公式ページを自動で読んだ結果です（営業時間はAIが確認）。変わることがあります。徒歩と休憩の時間は目安です。")
+            Text("公式ページを自動で読んだ結果です（営業時間はAIが確認）。変わることがあります。徒歩と\(option.way.seatKind == .eat ? "滞在" : "休憩")の時間は目安です。")
                 .font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

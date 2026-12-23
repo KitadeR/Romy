@@ -84,7 +84,7 @@ struct SceneReplacementSheet: View {
     private func difference(from original: SceneWay, to alternative: SceneWay) -> String {
         let walk = delta(alternative.walkMinutes - original.walkMinutes)
         let rest = delta(alternative.sitMinutes - original.sitMinutes)
-        return "徒歩\(walk) ・ 休憩\(rest)"
+        return "徒歩\(walk) ・ \(original.seatKind == .eat ? "滞在" : "休憩")\(rest)"
     }
 
     private func delta(_ minutes: Int) -> String {

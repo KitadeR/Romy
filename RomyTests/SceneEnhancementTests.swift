@@ -79,10 +79,11 @@ struct SceneEnhancementTests {
         var returnsEmpty = false
         let other = ProposalPlace(name: "別の喫茶店", latitude: 34.6998, longitude: 135.191)
         let third = ProposalPlace(name: "新しい喫茶店", latitude: 34.700, longitude: 135.191)
+        let fourth = ProposalPlace(name: "4件目の喫茶店", latitude: 34.7002, longitude: 135.191)
         let ai = SceneAI(interpret: { _, _ in interpretations += 1; return ScenePreferences(restMinutes: 30) },
                          hours: { _, _, _ in nil })
         let model = ActionSceneModel(request: request(note: "30分休む"), routes: routes,
-                                     search: { _ in returnsEmpty ? [] : [cafe, other, third] }, ai: ai)
+                                     search: { _ in returnsEmpty ? [] : [cafe, other, third, fourth] }, ai: ai)
         await model.refresh(origin: origin, nowMinutes: 840, usesPlanPlace: false)
         let seen = Set(model.ways.flatMap { $0.way.steps.map(\.place.name) })
         await model.refresh(origin: origin, nowMinutes: 841, usesPlanPlace: false, refinement: .others)

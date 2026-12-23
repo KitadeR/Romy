@@ -318,34 +318,48 @@ private struct AskCard: View {
     private static let chips: [ActionState] = [.tired, .heavyLuggage, .hungry]
 
     var body: some View {
-        Button { onAsk([]) } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("いまどうする？").font(Theme.jp(20, .bold))
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold))
-                }
-                Text("次の予定までの過ごし方を、今の状態から探します")
-                    .font(Theme.jp(13, .medium))
-                    .foregroundStyle(Theme.secondary)
-                HStack(spacing: 8) {
-                    ForEach(Self.chips, id: \.self) { state in
-                        Button { onAsk([state]) } label: {
-                            Text("\(state.emoji) \(state.label)").font(Theme.jp(13, .bold))
-                                .padding(.horizontal, 12)
-                                .frame(height: 34)
-                                .background(Capsule().fill(Theme.fill))
-                        }
-                        .buttonStyle(.plain)
+        // ボタンの中にボタンを入れると、読み上げでは全体が1つのボタンになり、状態を選べない。
+        VStack(alignment: .leading, spacing: 5) {
+            Button { onAsk([]) } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("いまどうする？").font(Theme.jp(20, .bold))
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold))
+                            .accessibilityHidden(true)
                     }
+                    Text("次の予定までの過ごし方を、今の状態から探します")
+                        .font(Theme.jp(13, .medium))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            FlowLayout(spacing: 8) {
+                ForEach(Self.chips, id: \.self) { state in
+                    Button { onAsk([state]) } label: {
+                        Text("\(state.emoji) \(state.label)").font(Theme.jp(13, .bold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 34)
+                            .background(Capsule().fill(Theme.fill))
+                            .frame(minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .accessibilityLabel(state.label)
+                    .accessibilityHint("この状態を選んで開く")
                 }
             }
-            .foregroundStyle(Theme.ink)
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 24).fill(Color.white))
-            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.ink, lineWidth: 1.5))
         }
         .buttonStyle(.plain)
+        .foregroundStyle(Theme.ink)
+        .padding(.horizontal, 18)
+        .padding(.top, 18)
+        .padding(.bottom, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 24).fill(Color.white))
+        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.ink, lineWidth: 1.5))
+        // 余白を押しても、カードと同じように開く。
+        .contentShape(.rect(cornerRadius: 24))
+        .onTapGesture { onAsk([]) }
     }
 }

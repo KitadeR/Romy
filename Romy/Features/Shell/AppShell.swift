@@ -50,7 +50,7 @@ struct AppShell: View {
     }
 
     /// The dark note with 「元に戻す」: after adding a plan (Notion 02 §6-6, Figma 15-9), after marking one
-    /// 済み or taking the mark off (Notion 02 §6-5), and after deleting one (Notion 02 §6-6). It lasts about 5 seconds.
+    /// 済み or taking the mark off (Notion 02 §6-5), and after deleting one (Notion 02 §6-6). It lasts `ShellNoteKind.seconds`.
     struct ShellNote: Equatable {
         let id = UUID()
         let message: String
@@ -60,6 +60,7 @@ struct AppShell: View {
     }
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var tab: Tab = .home
     @State private var itineraryTab: ItineraryTab = .all
     @State private var isShowingAddMenu = false
@@ -111,11 +112,11 @@ struct AppShell: View {
         .environment(location)
         .onChange(of: tab) { _, new in if new == .itinerary || new == .wishlist { location.start() } }
         .task(id: note?.id) {
-            guard note != nil else { return }
-            try? await Task.sleep(for: .seconds(5))
+            guard let note else { return }
+            try? await Task.sleep(for: .seconds(note.kind.seconds(voiceOver: voiceOverEnabled)))
             guard !Task.isCancelled else { return }
             withAnimation(.snappy) {
-                note = nil
+                self.note = nil
                 highlighted = []
             }
         }
@@ -386,6 +387,14 @@ enum ShellNoteKind {
     case bookingChanged(ItineraryItem, previous: Date?)
     /// A confirmed way: the plans it added, and where the others were (段階6, Figma 27).
     case sceneApplied(added: [ItineraryItem], before: [PlanPosition])
+
+    /// 案を入れると複数の予定が一度に変わるので、旅程を見比べてから戻せる長さにする。
+    /// 読み上げでは、通知を聞いてボタンまで移る時間も要る。
+    func seconds(voiceOver: Bool) -> Int {
+        if voiceOver { return 30 }
+        if case .sceneApplied = self { return 15 }
+        return 5
+    }
 }
 
 #if DEBUG

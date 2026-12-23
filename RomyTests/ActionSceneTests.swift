@@ -224,6 +224,51 @@ struct ActionSceneTests {
         #expect(ways.first?.steps.first?.title == "食堂")
     }
 
+    /// 宿も次の予定もなく、本人が選んだ90分だけがある場面。
+    private func chosenTime(_ states: Set<ActionState>) -> SceneInput {
+        SceneInput(
+            nowMinutes: 14 * 60, origin: origin, stay: nil, end: .chosen, endMinutes: 15 * 60 + 30,
+            states: states, strength: nil
+        )
+    }
+
+    @Test func onlyAMealDoesNotFillAllTheTime() async throws {
+        let meal = try #require(await ActionScene.build(
+            chosenTime([.hungry]), search: search, walking: walking
+        ).first)
+        #expect(meal.sitMinutes == ActionScene.mealMinutes)
+        #expect(meal.fits)
+        #expect(meal.metricsText.contains("滞在 約1時間"))
+        #expect(!meal.metricsText.contains("休憩"))
+        // 休みたいときは、食事のあとも店で休む時間に入れる。
+        let rest = try #require(await ActionScene.build(
+            chosenTime([.hungry, .tired]), search: search, walking: walking
+        ).first)
+        #expect(rest.sitMinutes > ActionScene.mealMinutes)
+    }
+
+    @Test func threeSeatsAreOfferedWhenLuggageHasNoWayOfItsOwn() async {
+        let seats = [place("近い店", east: 0.001), place("中間の店", east: 0.002), place("遠い店", east: 0.003)]
+        let locker = place("駅のロッカー", east: 0.001, north: -0.001)
+        let withoutLocker: CandidateSearch = { $0.text == "カフェ" ? seats : [] }
+        let withLocker: CandidateSearch = { $0.text == "カフェ" ? seats : $0.text == "コインロッカー" ? [locker] : [] }
+        for states in [Set<ActionState>([.wantSit]), [.heavyLuggage]] {
+            let ways = await ActionScene.build(chosenTime(states), search: withoutLocker, walking: walking)
+            #expect(Set(ways.compactMap { $0.seatPlace?.name }) == ["近い店", "中間の店", "遠い店"])
+        }
+        let luggage = await ActionScene.build(chosenTime([.heavyLuggage]), search: withLocker, walking: walking)
+        #expect(luggage.count == ActionScene.waysShown)
+        #expect(luggage.contains { $0.reason == .lockerWithoutStay })
+    }
+
+    @Test func undoStaysLongerAfterAWayIsPutIn() {
+        let applied = ShellNoteKind.sceneApplied(added: [], before: [])
+        let added = ShellNoteKind.added(ItineraryItem(title: "店", day: 1, order: 0, kind: .food))
+        #expect(applied.seconds(voiceOver: false) == 15)
+        #expect(added.seconds(voiceOver: false) == 5)
+        #expect(added.seconds(voiceOver: true) == 30)
+    }
+
     @Test func aStayAlreadyOpenIsEnteredNow() async {
         let ways = await ActionScene.build(input([.tired], now: 15 * 60 + 30), search: search, walking: walking)
         #expect(ways.map(\.reason) == [.stayNow])
