@@ -132,6 +132,8 @@ struct SceneStep: Equatable {
 
 enum ActionScene {
     static let waysShown = 3
+    /// 食事だけのときの、店で過ごす時間の目安。
+    static let mealMinutes = 60
     /// Under 「荷物が重い」, how a way that keeps luggage at the stay before check-in was checked (⑤).
     typealias LuggageCheck = (ProposalPlace) async -> CheckResult
     /// 近い順の店を受け取り、希望の品が公式ページに書かれていた店の `scenePlaceKey` を返す。
@@ -155,9 +157,9 @@ enum ActionScene {
             allowCategoryFallback: input.preferences.query == nil, search: search
         ).places
         var wished = await wishCheck?(seatsHere) ?? []
-        // 品を確かめきれない店が混ざるので、希望があるときは選べる店を増やす。荷物の案の場所は残す。
-        let seatWays = WishItem.item(in: input.preferences.query) != nil && !input.hasHeavyLuggage ? 3 : 2
         var plans: [(SceneWay.Reason, [Planned])] = []
+        // 選べる店を3件まで出す。荷物を預ける案があるときは、その案の場所を残す。
+        func seatWays() -> Int { plans.isEmpty ? waysShown : waysShown - 1 }
 
         if let stay = input.stay, let checkIn = stay.checkInMinutes, checkIn > input.nowMinutes {
             let least = leastDetour(preferred(seatsHere, wished), from: input.origin, to: stay.place)
@@ -170,25 +172,25 @@ enum ActionScene {
                     context, known: await luggageCheck(stay.place), wished: &wished, wishCheck: wishCheck
                 )
             }
-            for (index, place) in ordered(seatsHere, least: least, wished: wished, count: seatWays).enumerated() {
+            for (index, place) in ordered(seatsHere, least: least, wished: wished, count: seatWays()).enumerated() {
                 plans.append((index == 0 ? .leastWalk : .otherSeat, [
                     Planned(seatKind, place.name, place), Planned(.checkIn, stay.title, stay.place)
                 ]))
             }
         } else if let stay = input.stay {
-            plans += openStayWays(input, stay: stay, seats: seatsHere, wished: wished, count: seatWays)
+            plans += openStayWays(input, stay: stay, seats: seatsHere, wished: wished, count: seatWays())
         } else {
             let least = leastDetour(
                 preferred(seatsHere, wished), from: input.origin, to: input.next?.place ?? input.origin
             )
-            for (index, place) in ordered(seatsHere, least: least, wished: wished, count: seatWays).enumerated() {
-                plans.append((index == 0 ? .leastWalk : .otherSeat, [Planned(seatKind, place.name, place)]))
-            }
             // 宿が旅程になくても、荷物は重い。預け先としてロッカーを探す。
             if input.hasHeavyLuggage, let steps = await lockerSteps(
                 input, seatsHere: preferred(seatsHere, wished), seatKind: seatKind, radius: radius, search: search
             ) {
                 plans.append((.lockerWithoutStay, steps))
+            }
+            for (index, place) in ordered(seatsHere, least: least, wished: wished, count: seatWays()).enumerated() {
+                plans.append((index == 0 ? .leastWalk : .otherSeat, [Planned(seatKind, place.name, place)]))
             }
         }
 
@@ -405,7 +407,12 @@ enum ActionScene {
         let target = checkInIndex == nil ? deadline : max(firstPart, opens)
         if input.preferences.restMinutes == nil,
            let seat = (0..<split).last(where: { planned[$0].kind.isSeated }) {
-            stays[seat] += max(0, target - firstPart)
+            let spare = max(0, target - firstPart)
+            // 食事だけなら、残りの時間をすべて店で過ごすことにはしない。チェックイン待ちのときは、
+            // 宿の前で待たないよう店で過ごす。
+            let onlyMeal = planned[seat].kind == .eat && checkInIndex == nil
+                && input.states.isDisjoint(with: [.tired, .wantSit])
+            stays[seat] += onlyMeal ? min(spare, mealMinutes - stays[seat]) : spare
         }
 
         // After check-in, the room takes what is left before leaving for the next plan.
