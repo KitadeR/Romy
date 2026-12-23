@@ -134,6 +134,8 @@ enum ActionScene {
     static let waysShown = 3
     /// Under 「荷物が重い」, how a way that keeps luggage at the stay before check-in was checked (⑤).
     typealias LuggageCheck = (ProposalPlace) async -> CheckResult
+    /// 近い順の店を受け取り、希望の品が公式ページに書かれていた店の `scenePlaceKey` を返す。
+    typealias WishCheck = ([ProposalPlace]) async -> Set<String>
 
     static let seatChip = ProposalChip(text: "座れる店", activity: .rest, query: "カフェ", category: "cafe")
     static let mealChip = ProposalChip(text: "座って食べられる店", activity: .eat, query: "レストラン", category: "restaurant")
@@ -141,7 +143,7 @@ enum ActionScene {
 
     static func build(
         _ input: SceneInput, search: @escaping CandidateSearch, walking: WalkingTime,
-        luggageCheck: LuggageCheck = { _ in .unknown }
+        luggageCheck: LuggageCheck = { _ in .unknown }, wishCheck: WishCheck? = nil
     ) async -> [SceneWay] {
         let radius = searchRadius(for: input)
         let seat = seatChip(for: input)
@@ -152,32 +154,39 @@ enum ActionScene {
             for: seat, near: input.origin, radiusMeters: radius,
             allowCategoryFallback: input.preferences.query == nil, search: search
         ).places
+        var wished = await wishCheck?(seatsHere) ?? []
+        // 品を確かめきれない店が混ざるので、希望があるときは選べる店を増やす。荷物の案の場所は残す。
+        let seatWays = WishItem.item(in: input.preferences.query) != nil && !input.hasHeavyLuggage ? 3 : 2
         var plans: [(SceneWay.Reason, [Planned])] = []
 
         if let stay = input.stay, let checkIn = stay.checkInMinutes, checkIn > input.nowMinutes {
-            let least = leastDetour(seatsHere, from: input.origin, to: stay.place)
+            let least = leastDetour(preferred(seatsHere, wished), from: input.origin, to: stay.place)
             if input.hasHeavyLuggage {
                 let context = Context(
                     input: input, stay: stay, seat: seat, seatKind: seatKind, seatsHere: seatsHere, least: least,
                     radius: radius, nearHereOnly: nearHereOnly, search: search
                 )
-                plans += await luggageWays(context, known: await luggageCheck(stay.place))
+                plans += await luggageWays(
+                    context, known: await luggageCheck(stay.place), wished: &wished, wishCheck: wishCheck
+                )
             }
-            for (index, place) in ordered(seatsHere, least: least).enumerated() {
+            for (index, place) in ordered(seatsHere, least: least, wished: wished, count: seatWays).enumerated() {
                 plans.append((index == 0 ? .leastWalk : .otherSeat, [
                     Planned(seatKind, place.name, place), Planned(.checkIn, stay.title, stay.place)
                 ]))
             }
         } else if let stay = input.stay {
-            plans += openStayWays(input, stay: stay, seats: seatsHere)
+            plans += openStayWays(input, stay: stay, seats: seatsHere, wished: wished, count: seatWays)
         } else {
-            let least = leastDetour(seatsHere, from: input.origin, to: input.next?.place ?? input.origin)
-            for (index, place) in ordered(seatsHere, least: least).enumerated() {
+            let least = leastDetour(
+                preferred(seatsHere, wished), from: input.origin, to: input.next?.place ?? input.origin
+            )
+            for (index, place) in ordered(seatsHere, least: least, wished: wished, count: seatWays).enumerated() {
                 plans.append((index == 0 ? .leastWalk : .otherSeat, [Planned(seatKind, place.name, place)]))
             }
             // 宿が旅程になくても、荷物は重い。預け先としてロッカーを探す。
             if input.hasHeavyLuggage, let steps = await lockerSteps(
-                input, seatsHere: seatsHere, seatKind: seatKind, radius: radius, search: search
+                input, seatsHere: preferred(seatsHere, wished), seatKind: seatKind, radius: radius, search: search
             ) {
                 plans.append((.lockerWithoutStay, steps))
             }
@@ -191,7 +200,7 @@ enum ActionScene {
             ways.append(way)
         }
         nameLeastWalkingRest(&ways)
-        return Array(order(ways, heavyLuggage: input.hasHeavyLuggage).prefix(waysShown))
+        return Array(order(ways, heavyLuggage: input.hasHeavyLuggage, wished: wished).prefix(waysShown))
     }
 
     static func searchRadius(for input: SceneInput) -> Double {
@@ -219,10 +228,11 @@ enum ActionScene {
     }
 
     private static func openStayWays(
-        _ input: SceneInput, stay: SceneInput.Stay, seats: [ProposalPlace]
+        _ input: SceneInput, stay: SceneInput.Stay, seats: [ProposalPlace], wished: Set<String>, count: Int
     ) -> [(SceneWay.Reason, [Planned])] {
         if input.states.contains(.hungry) || input.preferences.query != nil {
-            return ordered(seats, least: leastDetour(seats, from: input.origin, to: stay.place))
+            let least = leastDetour(preferred(seats, wished), from: input.origin, to: stay.place)
+            return ordered(seats, least: least, wished: wished, count: count)
                 .enumerated().map { index, place in
                     (index == 0 ? .leastWalk : .otherSeat, [
                         Planned(seatChip(for: input).activity == .eat ? .eat : .rest, place.name, place),
@@ -257,7 +267,7 @@ enum ActionScene {
     /// Under 「荷物が重い」: leave the luggage at the stay first (a 「？」 until the stay is known to keep it), or at
     /// a locker near here, whose free space is never known.
     private static func luggageWays(
-        _ context: Context, known check: CheckResult
+        _ context: Context, known check: CheckResult, wished: inout Set<String>, wishCheck: WishCheck?
     ) async -> [(SceneWay.Reason, [Planned])] {
         let stay = context.stay
         let known = check == .official || check == .introduced
@@ -266,9 +276,13 @@ enum ActionScene {
             for: context.seat, near: stay.place, radiusMeters: context.radius,
             allowCategoryFallback: context.input.preferences.query == nil, search: context.search
         ).places
+        if check != .contradicted, let wishCheck, !seatsNearStay.isEmpty {
+            wished.formUnion(await wishCheck(seatsNearStay))
+        }
+        let nearStay = preferred(seatsNearStay, wished)
         // A stay that officially keeps no luggage is not offered (Notion 02 §6-4, 2026-10-28・29).
         if check != .contradicted,
-           let byStay = seatsNearStay.first(where: { $0.name != context.least?.name }) ?? seatsNearStay.first {
+           let byStay = nearStay.first(where: { $0.name != context.least?.name }) ?? nearStay.first {
             plans.append((known ? .dropFirst : .dropIfAllowed, [
                 Planned(.dropLuggage, stay.title, stay.place, unknown: !known),
                 Planned(context.seatKind, byStay.name, byStay),
@@ -276,7 +290,7 @@ enum ActionScene {
             ]))
         }
         if let steps = await lockerSteps(
-            context.input, seatsHere: context.seatsHere, seatKind: context.seatKind,
+            context.input, seatsHere: preferred(context.seatsHere, wished), seatKind: context.seatKind,
             radius: context.radius, search: context.search
         ) {
             plans.append((.locker, steps + [Planned(.checkIn, stay.title, stay.place)]))
@@ -341,10 +355,21 @@ enum ActionScene {
         }
     }
 
-    /// The least-detour seat first, then the nearest others, for 「ほかの店」.
-    private static func ordered(_ places: [ProposalPlace], least: ProposalPlace?) -> [ProposalPlace] {
+    /// The least-detour seat first, then the nearest others, for 「ほかの店」. 品を確認できた店を先にする。
+    private static func ordered(
+        _ places: [ProposalPlace], least: ProposalPlace?, wished: Set<String>, count: Int
+    ) -> [ProposalPlace] {
         guard let least else { return [] }
-        return [least] + places.filter { $0.name != least.name }.prefix(1)
+        let others = places.filter { $0.name != least.name }
+        let confirmed = others.filter { wished.contains($0.scenePlaceKey) }
+        let unconfirmed = others.filter { !wished.contains($0.scenePlaceKey) }
+        return [least] + (confirmed + unconfirmed).prefix(count - 1)
+    }
+
+    /// 品を確認できた店があればその中から、なければすべての店から選ぶ。
+    private static func preferred(_ places: [ProposalPlace], _ wished: Set<String>) -> [ProposalPlace] {
+        let confirmed = places.filter { wished.contains($0.scenePlaceKey) }
+        return confirmed.isEmpty ? places : confirmed
     }
 
     // MARK: - ④ Counting the time
@@ -430,11 +455,15 @@ enum ActionScene {
     // MARK: - ⑥ Putting the ways in order
 
     /// Ways that fit first. With heavy luggage, the one that lets it go soonest; otherwise, the longest sit and
-    /// then the least walk. A way resting on 「？」 is never first while a way without one is there.
-    static func order(_ ways: [SceneWay], heavyLuggage: Bool) -> [SceneWay] {
+    /// then the least walk. 希望の品を確認できた案は、間に合う案の中で先にする。 A way resting on 「？」 is never first while a way without one is there.
+    static func order(_ ways: [SceneWay], heavyLuggage: Bool, wished: Set<String> = []) -> [SceneWay] {
+        func hasWish(_ way: SceneWay) -> Bool {
+            way.steps.contains { [.rest, .eat].contains($0.kind) && wished.contains($0.place.scenePlaceKey) }
+        }
         let sorted = ways.sorted { lhs, rhs in
             if lhs.fits != rhs.fits { return lhs.fits }
             if !lhs.fits { return lhs.shortfallMinutes < rhs.shortfallMinutes }
+            if hasWish(lhs) != hasWish(rhs) { return hasWish(lhs) }
             if heavyLuggage, lhs.carryMinutes != rhs.carryMinutes { return lhs.carryMinutes < rhs.carryMinutes }
             if lhs.sitMinutes != rhs.sitMinutes { return lhs.sitMinutes > rhs.sitMinutes }
             return lhs.walkMinutes < rhs.walkMinutes

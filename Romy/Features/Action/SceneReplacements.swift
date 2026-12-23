@@ -26,6 +26,7 @@ struct SceneReplacementSheet: View {
                                         Text(choice.place.name).font(Theme.jp(16, .bold))
                                         Text(difference(from: option.way, to: choice.way))
                                             .font(.subheadline)
+                                        if let wish = model.wish(at: choice.place) { SceneEvidenceRow(wish: wish) }
                                         if !choice.way.fits {
                                             Text("\(choice.way.shortfallMinutes)分足りません").font(.caption)
                                         }

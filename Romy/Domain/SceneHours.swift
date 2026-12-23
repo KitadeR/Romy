@@ -55,6 +55,15 @@ struct SceneHours: Codable, Equatable {
         }
     }
 
+    var sourcePage: URL? {
+        sources.first { $0.official }.flatMap { URL(string: $0.url) }.flatMap { ["https", "http"].contains($0.scheme) ? $0 : nil }
+    }
+
+    /// 「11:00〜15:00・17:00〜21:00」
+    var windowsText: String {
+        windows.map { "\(DaySchedule.clock($0.start))〜\(DaySchedule.clock($0.end))" }.joined(separator: "・")
+    }
+
     func caption(for step: SceneStep) -> String {
         guard status == "official" else { return "公式の営業時間を確認できませんでした" }
         if closed { return "公式案内ではこの日は休業です" }

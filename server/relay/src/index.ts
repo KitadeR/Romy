@@ -5,6 +5,7 @@ import { perplexity, type SearchAI } from "./perplexity";
 import { officialPages } from "./officialPage";
 import { readExcerpts, searchAndRead, SearchPipelineError, type Reader } from "./searchReader";
 import { D1Store } from "./store";
+import { wishPages } from "./wishEvidence";
 import { tokenAllows } from "./token";
 import type { CheckRequest, CheckResponse } from "./types";
 
@@ -41,7 +42,7 @@ export default {
     if (url.pathname === "/v1/scene") {
       const scene = parseScene(value);
       if (!scene) return new Response("Bad request", { status: 400 });
-      if (!env.PERPLEXITY_API_KEY && !(scene.operation === "hours" && scene.website)) {
+      if (!env.PERPLEXITY_API_KEY && scene.operation !== "wish" && !(scene.operation === "hours" && scene.website)) {
         if (scene.operation === "hours") {
           console.log(JSON.stringify({ event: "hours_result", code: "api_unconfigured", cached: false }));
           return Response.json({ reason: "error", diagnostic: { code: "api_unconfigured" } });
@@ -53,6 +54,7 @@ export default {
         search: env.PERPLEXITY_API_KEY ? searchAndRead(env.PERPLEXITY_API_KEY, env.AI) : unconfigured,
         interpret: env.PERPLEXITY_API_KEY
           ? perplexity(env.PERPLEXITY_API_KEY, fetch, { intake: true, retrySchema: false }) : unconfigured,
+        wish: wishPages((input, init) => fetch(input, init)),
         official: { pages: officialPages((input, init) => fetch(input, init)),
           read: (instructions, input, schema, pages) => readExcerpts(env.AI, instructions, input, schema, pages) },
         limits: { deviceDaily: Number(env.DEVICE_DAILY_SEARCHES), globalUSD: Number(env.GLOBAL_DAILY_USD),

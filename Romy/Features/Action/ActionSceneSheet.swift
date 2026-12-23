@@ -15,6 +15,8 @@ struct ActionSceneSheet: View {
     @State private var explainsHours = false
     @State private var promptedHours = false
     @AppStorage("romy.scene.hoursConsent") private var hoursConsent = false
+    @State private var explainsWish = false
+    @AppStorage(WishConsent.key) private var wishConsent = false
     @State private var fromPlan = false
     @State private var revision = 0
     @State private var path: [Page] = []
@@ -55,6 +57,14 @@ struct ActionSceneSheet: View {
                     } notice: {
                         sceneNotices
                     }
+                } else if model.phase == .searching, let origin {
+                    // 一言を読み取っている間は案の条件がまだないので、ふだんの歩く範囲を見せる。
+                    SceneSearchingView(
+                        origin: origin,
+                        radiusMeters: model.input.map(ActionScene.searchRadius)
+                            ?? WalkLimit.meters(minutes: WalkLimit.capMinutes),
+                        progress: model.wishProgress
+                    ) { controls }
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
@@ -103,6 +113,19 @@ struct ActionSceneSheet: View {
         } message: {
             Text("店舗の名前・住所・対象日をRomyの中継サーバー経由でPerplexityの検索AIへ送ります。旅程全体や現在地は送りません。公式情報でも臨時変更や空席は保証できません。1回のRomy Nowで荷物預かりと合わせて3回まで確認します。")
         }
+        .alert("\(model.wishItem ?? "品")があるか調べる", isPresented: $explainsWish) {
+            Button("同意して調べる", action: allowWish)
+            Button("今はしない", role: .cancel) { }
+        } message: {
+            Text("近くの店舗の名前・公式ページのURLと、探している品の名前「\(model.wishItem ?? "")」をRomyの中継サーバーへ送り、公式ページに記載があるかを読み取ります。一言の文・現在地・旅程は送りません。次からは探すときに自動で確認します。")
+        }
+    }
+
+    /// 案を出したあとでも同意でき、その場で探し直して確認できた店を先に並べる。
+    private func allowWish() {
+        wishConsent = true
+        refinement = nil
+        revision += 1
     }
 
     private var controls: some View {
@@ -150,6 +173,10 @@ struct ActionSceneSheet: View {
         VStack(spacing: 6) {
             if model.isRefining {
                 notice { HStack(spacing: 8) { ProgressView().controlSize(.mini); Text("候補を絞り直しています") } }
+            }
+            if let item = model.wishItem, !wishConsent {
+                Button("\(item)があるか公式ページで調べる", systemImage: "text.magnifyingglass") { explainsWish = true }
+                    .font(Theme.jp(13, .bold)).buttonStyle(.glass).frame(minHeight: 44)
             }
             if let message = model.refinementMessage { notice { Text(message) } }
             if let message = model.luggageMessage { notice { Text(message) } }
@@ -414,20 +441,27 @@ private extension ActionSceneSheet {
     func detail(_ option: SceneOption, input: SceneInput) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                SceneWaySummary(option: option, input: input, footnote: model.footnote) {
-                    replacing = StopSelection(id: $0)
+                SceneWaySummary(option: option)
+                SceneStatusSection(model: model, option: option, hoursAllowed: hoursConsent) { explainsHours = true }
+                if let place = option.way.seatPlace {
+                    SceneSourceButtons(place: place, wishSource: model.wishSource(at: place),
+                                       hoursSource: model.freshHours(at: place)?.sourcePage)
                 }
-                SceneHoursSection(model: model, option: option, allowed: hoursConsent) { explainsHours = true }
-                Button("この案で旅程を確認") {
-                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                    problem = nil
-                    path.append(.preview(option.id))
-                }
-                .buttonStyle(.glassProminent).buttonSizing(.flexible)
-                .controlSize(.large).tint(Theme.ink)
-                .disabled(option.isUnavailable || !model.hoursPermit(option)
-                          || model.isCheckingHours(for: option) || !option.way.fits)
+                Divider()
+                SceneStepList(option: option, input: input) { replacing = StopSelection(id: $0) }
             }.padding(20)
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button("この案で旅程を確認") {
+                UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                problem = nil
+                path.append(.preview(option.id))
+            }
+            .buttonStyle(.glassProminent).buttonSizing(.flexible)
+            .controlSize(.large).tint(Theme.ink)
+            .disabled(option.isUnavailable || !model.hoursPermit(option)
+                      || model.isCheckingHours(for: option) || !option.way.fits)
+            .padding(.horizontal, 20).padding(.bottom, 8)
         }
         .toolbarVisibility(.visible, for: .navigationBar)
         .navigationTitle("案の詳細").navigationBarTitleDisplayMode(.inline)

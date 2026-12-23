@@ -4,6 +4,8 @@ import Foundation
 struct SceneAI {
     var interpret: (String, UUID) async -> ScenePreferences?
     var hours: (ProposalPlace, Date, UUID) async -> SceneHours?
+    /// 希望の品が店の公式ページに書かれているか。読めなかったときはnil。
+    var wish: (ProposalPlace, String, UUID) async -> WishEvidence? = { _, _, _ in nil }
     static let live = SceneAI(
         interpret: { text, _ in
             // 一言は端末内のApple Intelligenceだけで解釈し、端末の外へ送らない。
@@ -18,8 +20,18 @@ struct SceneAI {
             return await FactRelay.shared.scene(
                 hoursFields(place, address: address, date: date), session: session
             )?.hours
+        },
+        wish: { place, item, session in
+            guard let fields = wishFields(place, item: item) else { return nil }
+            return await FactRelay.shared.scene(fields, session: session)?.wish
         }
     )
+
+    /// 品の確認で送る項目。一言の文ではなく、取り出した品の名前だけを送る。住所や現在地は要らないので送らない。
+    static func wishFields(_ place: ProposalPlace, item: String) -> [String: String]? {
+        guard let website = place.website else { return nil }
+        return ["operation": "wish", "name": place.name, "word": item, "website": website.absoluteString]
+    }
 
     /// 営業時間の確認で送る項目。店のサイトがあれば、中継が検索より先にそのページを読む。
     static func hoursFields(
@@ -41,6 +53,7 @@ struct SceneAI {
 struct SceneAIReply: Decodable {
     let preferences: ScenePreferences?
     let hours: SceneHours?
+    var wish: WishEvidence?
     let reason: String?
     let diagnostic: Diagnostic?
 
@@ -60,7 +73,8 @@ extension FactRelay {
         body["session"] = sceneID.uuidString
         var request = URLRequest(url: baseURL.appending(path: "v1/scene"))
         request.httpMethod = "POST"
-        request.timeoutInterval = 70
+        // 品の確認は案を出す前に待つので、読めない店のために長く止めない。
+        request.timeoutInterval = fields["operation"] == "wish" ? 15 : 70
         request.httpBody = try? JSONEncoder().encode(body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(Self.deviceID, forHTTPHeaderField: "X-Romy-Device")

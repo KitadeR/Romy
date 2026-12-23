@@ -25,29 +25,32 @@ extension SceneWay {
         steps.first { $0.kind == .rest || $0.kind == .eat }?.kind ?? .rest
     }
 
-    /// カードでは順序だけを見せ、各地点の時刻は詳細で示す。
-    var stopSequence: String {
-        steps.map { step in
-            switch step.kind {
-            case .dropLuggage: "宿に預ける"
-            case .rest: "カフェ"
-            case .eat: "食事"
-            case .checkIn: "宿"
-            case .lockerDrop: "ロッカーに預ける"
-            case .lockerPickUp: "荷物を受け取る"
-            case .next: step.title
-            }
-        }.joined(separator: " → ")
+    /// 店名の下の1行。店の種類・歩く時間・休める時間だけを見せ、手順は詳細で示す。
+    var metricsText: String {
+        let kind = seatPlace == nil ? "宿" : seatKind == .eat ? "食事" : "カフェ"
+        return "\(kind)  ·  徒歩\(walkMinutes)分  ·  休憩 約\(DurationText.text(minutes: sitMinutes))"
     }
 
-    var verificationCaption: String {
-        if steps.contains(where: { $0.kind == .dropLuggage && $0.isUnknown }) {
-            return "？ 宿で預けられるかは未確認です"
-        }
-        if steps.contains(where: { $0.kind == .lockerDrop }) {
-            return "？ ロッカーの空きは分かりません"
-        }
-        return "席の空き・営業時間は確かめてください"
+    /// 荷物を手放せるかが確かでないとき、何が分からないか。
+    var luggageUnknownCaption: String? {
+        if steps.contains(where: { $0.kind == .lockerDrop }) { return "ロッカーの空きは未確認" }
+        if steps.contains(where: { $0.kind == .dropLuggage && $0.isUnknown }) { return "宿で預けられるかは未確認" }
+        return nil
+    }
+
+    /// 荷物を先に手放す案の、預ける場所。
+    var luggageDrop: SceneStep? { steps.first { $0.kind == .lockerDrop || $0.kind == .dropLuggage } }
+}
+
+/// 案の記号。地図のピンと同じ文字で、どの案かを結び付ける。
+struct SceneLetter: View {
+    let id: String
+
+    var body: some View {
+        Text(id).font(Theme.latin(12, .bold)).foregroundStyle(Theme.surface)
+            .padding(5).frame(minWidth: 22, minHeight: 22)
+            .background(Theme.ink, in: .circle)
+            .accessibilityLabel("\(id)案")
     }
 }
 
@@ -55,6 +58,7 @@ extension SceneWay {
 /// height in every state, and until the picture is settled the whole card shows as loading.
 struct SceneWayCard: View {
     let option: SceneOption
+    var wish: WishMark?
     /// 「候補2件中1件目」, read out in place of the hidden page counter.
     var position = ""
     let open: () -> Void
@@ -97,29 +101,30 @@ struct SceneWayCard: View {
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("\(option.id)案  ·  \(option.way.reason.headline)")
-                .font(Theme.jp(13, .medium)).foregroundStyle(Theme.actionSecondary)
-            HStack(alignment: .firstTextBaseline) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                SceneLetter(id: option.id)
                 Text(option.way.seatPlace?.name ?? option.way.steps.first?.title ?? option.way.reason.headline)
                     .font(Theme.jp(20, .bold))
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
             }
-            Text("徒歩\(option.way.walkMinutes)分  ·  休憩 約\(DurationText.text(minutes: option.way.sitMinutes))")
-                .font(Theme.jp(15, .medium)).monospacedDigit()
-            Text(option.way.stopSequence)
-                .font(Theme.jp(13)).foregroundStyle(Theme.actionSecondary)
+            Text(option.way.metricsText).font(Theme.jp(15, .bold)).monospacedDigit()
             if !option.way.fits {
                 Text("\(option.way.shortfallMinutes)分足りません").font(Theme.jp(14, .bold))
             }
-            if let caption = option.luggageCaption {
-                Text(caption).font(Theme.jp(13)).foregroundStyle(Theme.actionSecondary)
-            } else if option.way.hasUnknown {
-                Text(option.way.verificationCaption).font(Theme.jp(13)).foregroundStyle(Theme.actionSecondary)
+            if let drop = option.way.luggageDrop {
+                SceneEvidenceRow(symbol: drop.kind == .lockerDrop ? "lock" : "suitcase.rolling",
+                                 title: option.way.reason.headline, detail: luggageDetail(drop), isConfirmed: true)
             }
+            if let wish { SceneEvidenceRow(wish: wish) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func luggageDetail(_ drop: SceneStep) -> String {
+        if drop.kind == .lockerDrop { return "\(drop.place.name) · 空きは未確認" }
+        return "\(drop.title) · \(option.luggageCaption ?? (drop.isUnknown ? "預けられるかは未確認" : "預けられます"))"
     }
 }
 
@@ -132,48 +137,59 @@ private struct LoadingShimmer: ViewModifier {
     }
 }
 
-/// The real times and names behind the summary. It changes nothing; the itinerary changes only from `ScenePreview`.
+/// 詳細の先頭。カードと同じ店名・時間を、写真と一緒に見せる。
 struct SceneWaySummary: View {
     let option: SceneOption
-    let input: SceneInput
-    let footnote: String
-    let onReplace: (Int) -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
-    /// Apple's place card open for a place of the way.
-    @State private var appleCard: AppleCardItem?
     @State private var picture = LookAroundPictureModel()
 
-    struct AppleCardItem: Identifiable {
-        let item: MKMapItem
-        var id: ObjectIdentifier { ObjectIdentifier(item) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                SceneLetter(id: option.id)
+                Text(option.way.seatPlace?.name ?? option.way.steps.first?.title ?? option.way.reason.headline)
+                    .font(Theme.jp(20, .bold))
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            Text(option.way.metricsText).font(Theme.jp(15, .bold)).monospacedDigit()
+            // Spare minutes only mean something when the way walks to a fixed plan at the end.
+            if !option.way.fits {
+                Text("\(option.way.shortfallMinutes)分足りません").font(Theme.jp(14, .bold))
+            } else if option.way.endsAtPlan {
+                Text("次の予定まで余裕\(option.way.slackMinutes)分")
+                    .font(Theme.jp(13)).foregroundStyle(Theme.actionSecondary)
+            }
+            if option.way.luggageDrop != nil {
+                Text(option.way.reason.headline).font(Theme.jp(13, .medium)).foregroundStyle(Theme.actionSecondary)
+            }
+            if let seat = option.way.seatPlace {
+                // 荷物の案は手順が多いので、写真を低くして手順を早く見せる。
+                LookAroundPicture(place: seat, kind: option.way.seatKind,
+                                  height: option.way.luggageDrop == nil ? 140 : 96, picture: picture)
+                    .id(seat.scenePlaceKey)
+            }
+        }
+        .foregroundStyle(Theme.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+/// The real times and names behind the summary. It changes nothing; the itinerary changes only from `ScenePreview`.
+struct SceneStepList: View {
+    let option: SceneOption
+    let input: SceneInput
+    let onReplace: (Int) -> Void
+
+    /// 差し替えられる立ち寄り先。
+    private var seatIndex: Int? { option.way.steps.firstIndex { $0.kind == .rest || $0.kind == .eat } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("\(option.id)  \(option.way.reason.headline)").font(Theme.jp(17, .bold))
-            if let seat = option.way.seatPlace {
-                VStack(alignment: .leading, spacing: 8) {
-                    LookAroundPicture(place: seat, kind: option.way.seatKind, height: 160, picture: picture)
-                        .id(seat.scenePlaceKey)
-                    if seat.placeID != nil { appleCardButton(seat) }
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            ViewThatFits(in: .horizontal) {
+                HStack { heading; Spacer(); replaceButton }
+                VStack(alignment: .leading, spacing: 8) { heading; replaceButton }
             }
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) { metrics }
-            } else {
-                HStack(alignment: .top, spacing: 8) { metrics }
-            }
-            if case .checked(let fact) = option.luggage {
-                LuggageFactDetail(fact: fact)
-            } else if option.luggageCaption != nil || option.way.hasUnknown {
-                Text(option.luggageCaption ?? option.way.verificationCaption)
-                    .font(Theme.jp(13, .medium)).foregroundStyle(Theme.actionSecondary)
-            }
-            Text(footnote)
-                .font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
-            Divider()
-            Text("手順と時刻").font(Theme.jp(15, .bold))
-            ForEach(Array(option.way.steps.enumerated()), id: \.offset) { index, step in
+            ForEach(Array(option.way.steps.enumerated()), id: \.offset) { _, step in
                 VStack(alignment: .leading, spacing: 6) {
                     if step.walkBeforeMinutes > 0 {
                         Text("徒歩 \(step.walkBeforeMinutes)分").font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
@@ -184,23 +200,8 @@ struct SceneWaySummary: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(step.kind.emoji) \(stepTitle(step))\(step.isUnknown ? " ？" : "")")
                                 .font(Theme.jp(15, .medium))
-                            if step.kind == .rest || step.kind == .eat {
-                                Button(step.kind == .eat ? "別の食事先を探す" : "別のカフェを探す") {
-                                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                                    onReplace(index)
-                                }
-                                    .font(Theme.jp(14, .medium)).buttonStyle(.glass).tint(Theme.ink)
-                                    .disabled(option.isUnavailable)
-                            }
-                            if step.kind == .next {
-                                Text("予約・固定の時刻は動かしません（\(DaySchedule.clock(step.arriveMinutes))到着の目安）")
-                                    .font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
-                            } else if step.kind == .checkIn, let opens = input.stay?.checkInMinutes {
-                                Text(
-                                    "\(DaySchedule.clock(opens))から ・ 部屋で約"
-                                    + DurationText.text(minutes: step.leaveMinutes - step.startMinutes)
-                                )
-                                .font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
+                            if let note = note(step) {
+                                Text(note).font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
                             }
                         }
                     }
@@ -209,9 +210,21 @@ struct SceneWaySummary: View {
             }
         }
         .foregroundStyle(Theme.ink)
-        .sheet(item: $appleCard) { card in
-            AppleMapItemDetail(item: card.item) { appleCard = nil }
-                .presentationDetents([.medium, .large])
+    }
+
+    private var heading: some View {
+        Text("手順と時刻").font(Theme.jp(15, .bold)).accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var replaceButton: some View {
+        if let seatIndex {
+            Button(option.way.seatKind == .eat ? "別の食事先を探す" : "別のカフェを探す") {
+                UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                onReplace(seatIndex)
+            }
+            .font(Theme.jp(14, .medium)).buttonStyle(.glass).tint(Theme.ink)
+            .frame(minHeight: 44)
+            .disabled(option.isUnavailable)
         }
     }
 
@@ -220,41 +233,13 @@ struct SceneWaySummary: View {
         step.kind == .lockerDrop || step.kind == .lockerPickUp ? step.planTitle : step.title
     }
 
-    /// 「写真・営業時間を見る」: Apple's own place card, where the place's photos and hours are.
-    private func appleCardButton(_ place: ProposalPlace) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-            Task {
-                if let item = await PlacePhotos.mapItem(of: place) { appleCard = AppleCardItem(item: item) }
-            }
-        } label: {
-            Label("\(place.name)の写真・営業時間（Appleマップ）", systemImage: "photo.on.rectangle")
-                .font(Theme.jp(12, .medium))
-                .multilineTextAlignment(.leading)
-
+    private func note(_ step: SceneStep) -> String? {
+        if step.kind == .next {
+            return "予約・固定の時刻は動かしません（\(DaySchedule.clock(step.arriveMinutes))到着の目安）"
         }
-        .buttonStyle(.glass)
-        .controlSize(.regular)
-        .frame(minHeight: 44)
-    }
-
-    @ViewBuilder private var metrics: some View {
-        metric("徒歩", "\(option.way.walkMinutes)分")
-        metric("座って休める", "約\(DurationText.text(minutes: option.way.sitMinutes))")
-        // Spare minutes only mean something when the way walks to a fixed plan at the end.
-        if option.way.endsAtPlan || !option.way.fits {
-            metric("余裕", option.way.fits ? "\(option.way.slackMinutes)分" : "\(option.way.shortfallMinutes)分足りない")
-        }
-    }
-
-    private func metric(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(Theme.jp(11, .medium)).foregroundStyle(Theme.actionSecondary)
-            Text(value).font(Theme.jp(16, .bold)).fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Theme.base, in: .rect(cornerRadius: 12))
+        guard step.kind == .checkIn, let opens = input.stay?.checkInMinutes else { return nil }
+        return "\(DaySchedule.clock(opens))から ・ 部屋で約"
+            + DurationText.text(minutes: step.leaveMinutes - step.startMinutes)
     }
 }
 

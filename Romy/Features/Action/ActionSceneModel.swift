@@ -28,6 +28,12 @@ final class ActionSceneModel {
     private(set) var hours: [String: SceneHours] = [:]
     private(set) var checkingHours: Set<String> = []
     private(set) var sessionID = UUID()
+    /// 案を出す前に、近くの店の公式ページを読んでいる間の様子。
+    private(set) var wishProgress: WishProgress?
+    private var wishFacts: [String: WishEvidence] = [:]
+    @ObservationIgnored private var wishFactsItem: String?
+    /// 待ち時間を延ばしすぎないよう、近い順にこの件数だけ読む。
+    static let wishPagesRead = 5
     var selectedID: String?
     /// How long the person means to spend, when nothing in the itinerary ends the time (「あと何時間すごす？」).
     var chosenMinutes = ActionSceneModel.defaultChosenMinutes
@@ -41,6 +47,7 @@ final class ActionSceneModel {
     @ObservationIgnored private var seenPlaces: Set<String> = []
     @ObservationIgnored private var searchAICount = 0
     @ObservationIgnored private var attemptedHours: Set<String> = []
+    @ObservationIgnored private let wishAllowed: () -> Bool
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var generation = 0
 
@@ -50,6 +57,7 @@ final class ActionSceneModel {
         search: @escaping CandidateSearch = MapKitActionSearch.search,
         facts: LuggageFacts = .off,
         ai: SceneAI = .live,
+        wishAllowed: @escaping () -> Bool = { UserDefaults.standard.bool(forKey: WishConsent.key) },
         now: @escaping () -> Date = Date.init
     ) {
         self.request = request
@@ -57,6 +65,7 @@ final class ActionSceneModel {
         self.search = search
         self.facts = facts
         self.ai = ai
+        self.wishAllowed = wishAllowed
         note = request.note
         self.now = now
         states = request.states
@@ -67,18 +76,27 @@ final class ActionSceneModel {
         ways.first { $0.id == selectedID }
     }
 
-    /// The note under the ways. Once the stay's answer is in, its luggage line is no longer 「確認していません」.
-    var footnote: String {
-        let checked = ways.contains { option in
-            if case .checked = option.luggage { return true }
-            return false
-        }
-        let availability = hours.values.contains { $0.status == "official" }
-            ? "ロッカーや席の空きは確認していません。営業時間は詳細の確認結果をご覧ください。"
-            : "ロッカーや席の空き・営業時間は確認していません。営業時間は詳細で確認できます。"
-        return checked
-            ? "地図は徒歩経路。時間は目安です。宿の荷物預かりはAIが調べた公開情報です。" + availability
-            : "地図は徒歩経路。時間は目安です。荷物預かり・" + availability
+    /// 一言にあった、店にあるか確かめたい品。
+    var wishItem: String? { WishItem.item(in: preferences.query) }
+
+    /// 希望の品があるときの、この案の店の確認結果。店のない案・希望のないときはnil。
+    func wish(for option: SceneOption) -> WishMark? { option.way.seatPlace.flatMap(wish) }
+
+    func wish(at place: ProposalPlace) -> WishMark? {
+        guard let item = wishItem else { return nil }
+        let fact = wishFacts[place.scenePlaceKey]
+        guard let fact, fact.isWritten else { return .unconfirmed(item: item, wasRead: fact != nil) }
+        return .written(name: fact.phrase ?? item, source: fact.source)
+    }
+
+    func wishSource(at place: ProposalPlace) -> URL? {
+        if case let .written(_, source) = wish(at: place) { return source }
+        return nil
+    }
+
+    /// 判定に使える新しさの営業時間だけを返す。
+    func freshHours(at place: ProposalPlace) -> SceneHours? {
+        hours[place.scenePlaceKey].flatMap { $0.isFresh(on: request.searchDate, at: now()) ? $0 : nil }
     }
 
     func edit(states: Set<ActionState>, strength: TiredStrength?, note: String? = nil) {
@@ -122,6 +140,7 @@ final class ActionSceneModel {
         isRefining = keepsResults
         defer { if mine == generation { isRefining = false } }
         refinementMessage = nil
+        wishProgress = nil
         if !keepsResults { selectedID = nil; ways = []; input = nil; luggageMessage = nil }
         searchFailed = false
         routeFailed = false
@@ -174,9 +193,11 @@ final class ActionSceneModel {
             let result = await ActionScene.build(
                 scene, search: { query in
                     try await run.find(query).filter { !excluded.contains($0.scenePlaceKey) }
-                }, walking: run.walk, luggageCheck: { _ in known?.result ?? .unknown }
+                }, walking: run.walk, luggageCheck: { _ in known?.result ?? .unknown },
+                wishCheck: wishCheck(for: scene, generation: mine)
             )
             guard !Task.isCancelled, mine == generation else { return }
+            wishProgress = nil
             searchFailed = run.searchFailed
             routeFailed = run.routeFailed
             if keepsResults, result.isEmpty {
@@ -204,6 +225,44 @@ final class ActionSceneModel {
             phase = .ready
             if let asking, refinement == nil { await ask(asking, generation: mine) }
         }
+    }
+
+    /// 希望の品があり、送ることに同意しているときだけ、店の公式ページを読む。
+    private func wishCheck(for scene: SceneInput, generation mine: Int) -> ActionScene.WishCheck? {
+        guard let item = WishItem.item(in: scene.preferences.query), wishAllowed() else { return nil }
+        if wishFactsItem != item {
+            wishFactsItem = item
+            wishFacts = [:]
+        }
+        let session = sessionID
+        return { [weak self] places in
+            await self?.readPages(of: places, for: item, session: session, generation: mine) ?? []
+        }
+    }
+
+    private func readPages(
+        of places: [ProposalPlace], for item: String, session: UUID, generation mine: Int
+    ) async -> Set<String> {
+        let targets = places.filter { $0.website != nil }.prefix(Self.wishPagesRead)
+        let unread = targets.filter { wishFacts[$0.scenePlaceKey] == nil }
+        if !unread.isEmpty, mine == generation {
+            wishProgress = WishProgress(
+                item: item, places: Array(places.prefix(10)), reading: unread.count, finished: []
+            )
+        }
+        let check = ai.wish
+        await withTaskGroup(of: (String, WishEvidence?).self) { group in
+            for place in unread {
+                group.addTask { @MainActor in (place.scenePlaceKey, await check(place, item, session)) }
+            }
+            for await (key, fact) in group {
+                // 条件を変えたあとに届いた古い結果で、新しい品の確認を上書きしない。
+                guard mine == generation, !Task.isCancelled else { continue }
+                if let fact { wishFacts[key] = fact }
+                wishProgress?.finished.insert(key)
+            }
+        }
+        return Set(targets.map(\.scenePlaceKey).filter { wishFacts[$0]?.isWritten == true })
     }
 
     /// 詳細を開いた店だけを確認する。取得中も順番・経路・選択中のカードは変えない。
@@ -373,6 +432,21 @@ private final class SceneSearchRun {
 
 extension ProposalPlace {
     var scenePlaceKey: String { placeID ?? "\(latitude),\(longitude):\(name)" }
+}
+
+/// 近くの店の公式ページを読んでいる間に見せる進み具合。
+struct WishProgress: Equatable {
+    let item: String
+    let places: [ProposalPlace]
+    let reading: Int
+    var finished: Set<String>
+}
+
+/// 希望の品について、案に添える確認結果。
+enum WishMark: Equatable {
+    case written(name: String, source: URL?)
+    /// `wasRead`: ページは読めたが記載がなかった。falseなら読んでいないか、読めなかった。
+    case unconfirmed(item: String, wasRead: Bool)
 }
 
 struct SceneReplacement: Identifiable {
