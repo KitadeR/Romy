@@ -22,6 +22,8 @@ final class ActionSceneModel {
     private(set) var noteFailed = false
     private(set) var isRefining = false
     private(set) var refinementMessage: String?
+    /// 「荷物が重い」のに預ける案を出せなかった理由。預ける案があるときはnil。
+    private(set) var luggageMessage: String?
     private(set) var resultsVersion = 0
     private(set) var hours: [String: SceneHours] = [:]
     private(set) var checkingHours: Set<String> = []
@@ -120,7 +122,7 @@ final class ActionSceneModel {
         isRefining = keepsResults
         defer { if mine == generation { isRefining = false } }
         refinementMessage = nil
-        if !keepsResults { selectedID = nil; ways = []; input = nil }
+        if !keepsResults { selectedID = nil; ways = []; input = nil; luggageMessage = nil }
         searchFailed = false
         routeFailed = false
         self.usesPlanPlace = usesPlanPlace
@@ -185,6 +187,7 @@ final class ActionSceneModel {
                 return
             }
             input = scene
+            luggageMessage = run.luggageMessage(for: scene, ways: result)
             preferences = effective
             selectedID = nil
             ways = result.enumerated().map { index, way in
@@ -340,6 +343,22 @@ private final class SceneSearchRun {
             searchFailed = true
             throw error
         }
+    }
+
+    /// 荷物を手放す案がないとき、その理由を伝える。何も言わないと、荷物の条件を見落としたように見える。
+    func luggageMessage(for input: SceneInput, ways: [SceneWay]) -> String? {
+        // チェックインできる宿があれば、そこで荷物を置ける。
+        if let stay = input.stay, (stay.checkInMinutes ?? 0) <= input.nowMinutes { return nil }
+        guard input.hasHeavyLuggage,
+              !ways.contains(where: { $0.steps.contains { [.dropLuggage, .lockerDrop].contains($0.kind) } })
+        else { return nil }
+        guard ActionScene.looksForLocker(input.strength) else { return "歩く量を減らすため、ロッカーは探していません" }
+        // 調べられなかったときは再検索のボタンが出る。「なかった」とは言わない。
+        guard !searchFailed, !routeFailed else { return nil }
+        let lockers = found.filter { $0.0.text == ActionScene.lockerChip.query }.flatMap(\.1)
+        return lockers.contains { ActionScene.isCoinLocker($0) }
+            ? "ロッカーは、歩ける範囲にありませんでした"
+            : "地図では、近くにコインロッカーが見つかりませんでした"
     }
 
     func walk(_ from: ProposalPlace, _ destination: ProposalPlace) async -> Int? {
