@@ -31,21 +31,21 @@ export function officialPages(send: typeof fetch = fetch): OfficialPages {
   return async (website, name, address) => {
     const start = openableSite(website);
     if (!start) return [];
-    const top = await open(send, start, 8_000);
+    const top = await openPage(send, start, 8_000);
     if (!top) return [];
     const found = excerpt(top, name, address);
     // 休業の案内だけでは、営業日の時刻が分からない。時刻があるときだけここで終える。
     if (found && hoursCandidates([found]).windows.length) return [found];
-    const pages = await Promise.all(shopLinks(top.html, top.url, name).map((url) => open(send, url, 5_000)));
+    const pages = await Promise.all(shopLinks(top.html, top.url, name).map((url) => openPage(send, url, 5_000)));
     const others = pages.flatMap((page) => (page && excerpt(page, name, address)) ?? []);
     return [...(found ? [found] : []), ...others].slice(0, 3);
   };
 }
 
-interface Opened { url: URL; html: string }
+export interface Opened { url: URL; html: string }
 
 /** 失敗は「読めなかった」として扱い、呼び出し側が検索に進めるようにする。 */
-async function open(send: typeof fetch, start: URL, timeout: number): Promise<Opened | null> {
+export async function openPage(send: typeof fetch, start: URL, timeout: number): Promise<Opened | null> {
   const signal = AbortSignal.timeout(timeout);
   let url = start;
   try {
@@ -96,9 +96,13 @@ function decode(body: Uint8Array, contentType: string): string {
 }
 
 function excerpt(page: Opened, name: string, address: string): Page | null {
-  const title = pageText(/<title[^>]{0,200}>([^<]{0,300})/i.exec(page.html)?.[1] ?? "").replace(/\s+/g, " ");
+  const title = pageTitle(page.html);
   const snippet = hoursExcerpt({ url: page.url.href, title, snippet: pageText(page.html) }, name, address);
   return snippet ? { url: page.url.href, title, snippet } : null;
+}
+
+export function pageTitle(html: string): string {
+  return pageText(/<title[^>]{0,200}>([^<]{0,300})/i.exec(html)?.[1] ?? "").replace(/\s+/g, " ");
 }
 
 const entities: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'",
@@ -134,6 +138,13 @@ function withoutHidden(html: string): string {
 export function shopLinks(html: string, base: URL, name: string): URL[] {
   // 空白のない店名には支店名の区切りがないので、店名全体で探す。
   const branch = branchName(name) || normalize(name);
+  return siteLinks(html, base, (label, path) => (normalize(label).includes(branch) ? 10 : 0)
+    + (/店舗|アクセス|営業/.test(label) ? 3 : 0)
+    + (/access|shop|store|info|location|about/i.test(path + label) ? 2 : 0));
+}
+
+/** 同じサイトのリンクを、点の高い順に少しだけ選ぶ。0点のものは読まない。 */
+export function siteLinks(html: string, base: URL, scoring: (label: string, path: string) => number): URL[] {
   const links = new Map<string, { url: URL; score: number }>();
   const visible = withoutHidden(html);
   // タグを切り出してから属性を読む。1つの正規表現でまとめると、壊れたHTMLで処理が極端に遅くなる。
@@ -145,13 +156,11 @@ export function shopLinks(html: string, base: URL, name: string): URL[] {
     if (!url || url.hostname !== base.hostname) continue;
     url.hash = "";
     if (url.href === base.href || /\.(?:pdf|jpe?g|png|gif|zip)$/i.test(url.pathname)) continue;
-    // お知らせには催しや別の店の時刻が載るため、店舗案内として読まない。
+    // お知らせには催しや別の店の時刻、終わった品が載るため読まない。
     if (/\/(?:news|press|blog|topics|recruit)/i.test(url.pathname)) continue;
     const after = visible.slice(match.index + match[0].length, match.index + match[0].length + 400);
     const label = pageText(after.split(/<\/a/i)[0]);
-    const score = (normalize(label).includes(branch) ? 10 : 0)
-      + (/店舗|アクセス|営業/.test(label) ? 3 : 0)
-      + (/access|shop|store|info|location|about/i.test(url.pathname + label) ? 2 : 0);
+    const score = scoring(label, url.pathname);
     if (score > (links.get(url.href)?.score ?? 0)) links.set(url.href, { url, score });
   }
   return [...links.values()].sort((a, b) => b.score - a.score).slice(0, SUBPAGES).map((link) => link.url);

@@ -63,7 +63,7 @@ struct SceneComparison<Header: View, Notice: View>: View {
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 10) {
                 ForEach(Array(model.ways.enumerated()), id: \.element.id) { index, option in
-                    SceneWayCard(option: option,
+                    SceneWayCard(option: option, wish: model.wish(for: option),
                                  position: model.ways.count > 1 ? "候補\(model.ways.count)件中\(index + 1)件目" : "") {
                         select(option.id)
                         cardID = option.id

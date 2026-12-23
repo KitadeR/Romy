@@ -7,6 +7,7 @@ import { japanDay, type Deps } from "./check";
 import { jsonIn, type SearchAI } from "./perplexity";
 import { normalize } from "./verdict";
 import type { Source } from "./types";
+import type { Wish, WishPages } from "./wishEvidence";
 
 export interface Preferences {
   query?: string;
@@ -28,11 +29,14 @@ export interface Hours {
 }
 type SceneRequest = { session: string } & (
   { operation: "interpret"; text: string } |
-  { operation: "hours"; name: string; address: string; date: string; timeZone: string; website?: string }
+  { operation: "hours"; name: string; address: string; date: string; timeZone: string; website?: string } |
+  { operation: "wish"; name: string; word: string; website: string }
 );
 export interface SceneDeps extends Omit<Deps, "takeSession"> {
   interpret: SearchAI;
   takeSession: (session: string, operation: "interpret" | "hours") => Promise<boolean>;
+  /** 希望の品が公式ページに書かれているかを確かめる。検索もAIも使わない。 */
+  wish?: WishPages;
   /** 店の公式ページを直接読む。ない場合は検索だけで確かめる。 */
   official?: { pages: OfficialPages; read: (instructions: string, input: string, schema: Record<string, unknown>, pages: Page[]) => Promise<string> };
 }
@@ -52,6 +56,7 @@ export interface HoursDiagnostic {
 export interface SceneReply {
   preferences?: Preferences;
   hours?: Hours;
+  wish?: Wish;
   reason?: "limit" | "error";
   diagnostic?: HoursDiagnostic;
 }
@@ -63,6 +68,12 @@ export function parseScene(value: unknown): SceneRequest | null {
   if (body.operation === "interpret" && typeof body.text === "string"
       && body.text.trim().length > 0 && body.text.length <= 300) {
     return { session: body.session, operation: "interpret", text: body.text.trim() };
+  }
+  if (body.operation === "wish") {
+    const site = typeof body.website === "string" ? openableSite(body.website) : null;
+    if (!site || typeof body.name !== "string" || !body.name.trim() || body.name.length > 100
+        || typeof body.word !== "string" || body.word.trim().length < 2 || body.word.length > 20) return null;
+    return { session: body.session, operation: "wish", name: body.name.trim(), word: body.word.trim(), website: site.href };
   }
   if (body.operation !== "hours" || typeof body.name !== "string" || !body.name.trim() || body.name.length > 100
       || typeof body.address !== "string" || body.address.length < 5 || body.address.length > 200
@@ -77,6 +88,7 @@ export function parseScene(value: unknown): SceneRequest | null {
 }
 
 export async function runScene(request: SceneRequest, device: string, deps: SceneDeps): Promise<SceneReply> {
+  if (request.operation === "wish") return runWish(request, device, deps);
   const started = Date.now();
   const reply = await runSceneRequest(request, device, deps);
   if (request.operation === "hours") {
@@ -88,7 +100,27 @@ export async function runScene(request: SceneRequest, device: string, deps: Scen
   return reply;
 }
 
-async function runSceneRequest(request: SceneRequest, device: string, deps: SceneDeps): Promise<SceneReply> {
+type WishRequest = Extract<SceneRequest, { operation: "wish" }>;
+
+/** 1回のRomy Nowで近くの5件ほどを読むため、検索の回数とは別に数える。 */
+const WISH_DAILY = 100;
+
+async function runWish(request: WishRequest, device: string, deps: SceneDeps): Promise<SceneReply> {
+  const started = Date.now();
+  // 端末IDに使えない文字を挟み、同じ表の中で検索の回数と混ざらないようにする。
+  if (!await deps.store.takeSearch(device + "#wish", japanDay(deps.now()), WISH_DAILY)) return { reason: "limit" };
+  try {
+    // 希望の品は本人の希望なので、結果を共有保存せず、ログにも残さない。
+    const wish = await deps.wish?.(request.website, request.name, request.word);
+    console.log(JSON.stringify({ event: "wish_result", status: wish?.status ?? "error", ms: Date.now() - started }));
+    return wish ? { wish } : { reason: "error" };
+  } catch {
+    console.log(JSON.stringify({ event: "wish_result", status: "error", ms: Date.now() - started }));
+    return { reason: "error" };
+  }
+}
+
+async function runSceneRequest(request: Exclude<SceneRequest, WishRequest>, device: string, deps: SceneDeps): Promise<SceneReply> {
   const fail = (reason: "limit" | "error", code: HoursDiagnosticCode): SceneReply =>
     request.operation === "hours" ? { reason, diagnostic: { code } } : { reason };
   const now = deps.now();
