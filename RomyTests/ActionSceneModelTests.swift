@@ -7,7 +7,7 @@ import Testing
 struct ActionSceneModelTests {
     private var origin: ProposalPlace { ProposalPlace(name: "今", latitude: 35, longitude: 135) }
 
-    private func request(states: Set<ActionState> = [.wantSit]) -> SceneRequest {
+    private func request(states: Set<ActionState> = [.tired]) -> SceneRequest {
         let current = ItineraryItem(title: "今", day: 1, order: 0, kind: .sight, latitude: 35, longitude: 135)
         let next = ItineraryItem(title: "予約", day: 1, order: 1, kind: .food, latitude: 35.002, longitude: 135)
         next.fixedStartMinutes = 1020
@@ -111,6 +111,25 @@ struct ActionSceneModelTests {
         #expect(model.ways.first?.way == option.way)
     }
 
+    /// 短い範囲でも、荷物を預ける案の店を入れ替えられる。
+    @Test func aShortWalkWithLuggageCanStillReplaceTheSeat() async throws {
+        let locker = ProposalPlace(name: "コインロッカー", latitude: 35.0002, longitude: 135)
+        let cafes = [ProposalPlace(name: "駅前カフェ", latitude: 35.0003, longitude: 135),
+                     ProposalPlace(name: "広場のカフェ", latitude: 35.0008, longitude: 135)]
+        let base = request()
+        let scene = SceneRequest(
+            id: base.id, plans: base.plans, states: [.tired, .heavyLuggage], strength: .very
+        )
+        let model = ActionSceneModel(
+            request: scene, routes: SceneRoutes { _, _ in SceneRoute(minutes: 2, polyline: MKPolyline()) },
+            search: { $0.text == ActionScene.lockerChip.query ? [locker] : cafes }
+        )
+        await model.refresh(origin: origin, nowMinutes: 840, usesPlanPlace: true)
+        let option = try #require(model.ways.first { $0.way.addedPlaces == 2 })
+        let seat = try #require(option.way.steps.firstIndex { $0.kind == .rest })
+        #expect(!(await model.replacements(for: option, at: seat)).choices.isEmpty)
+    }
+
     private func luggageModel(
         strength: TiredStrength? = nil, lockers: [ProposalPlace], walk: Int = 2
     ) async -> ActionSceneModel {
@@ -139,7 +158,31 @@ struct ActionSceneModelTests {
         let far = await luggageModel(strength: .quite, lockers: [locker], walk: 9)
         #expect(far.luggageMessage == "ロッカーは、歩ける範囲にありませんでした")
         let tired = await luggageModel(strength: .very, lockers: [locker])
-        #expect(tired.luggageMessage == "歩く量を減らすため、ロッカーは探していません")
+        #expect(tired.ways.contains { $0.way.reason == .lockerWithoutStay })
+        #expect(tired.luggageMessage == nil)
+    }
+
+    /// 探している間の点。範囲の外や、ほかの点と重なる店は出さず、徒歩の道を調べた店は黒くする。
+    @Test func dotsShowWhatWasFoundInsideTheCircle() async {
+        let places = [("近い店", 0.001), ("隣の店", 0.00105), ("中ほどの店", 0.004), ("遠い店", 0.05)].map {
+            ProposalPlace(name: $0.0, latitude: 35 + $0.1, longitude: 135)
+        }
+        let model = ActionSceneModel(
+            request: request(), routes: SceneRoutes { _, _ in SceneRoute(minutes: 2, polyline: MKPolyline()) },
+            search: { _ in places }
+        )
+        await model.refresh(origin: origin, nowMinutes: 840, usesPlanPlace: true)
+        let names = model.searchDots.map(\.place.name)
+        #expect(names.first == "近い店")
+        #expect(names.contains("中ほどの店"))
+        #expect(!names.contains("遠い店"))
+        #expect(model.searchDots.contains { $0.isChecked })
+        // 案に出る店は、近くに別の点があっても必ず出す。
+        for option in model.ways {
+            #expect(option.way.seatPlace.map { names.contains($0.name) } == true)
+        }
+        model.edit(states: [.hungry], strength: nil)
+        #expect(model.phase == .searching && model.ways.isEmpty)
     }
 
     @Test func aFailedSearchIsNotReportedAsNoLocker() async {

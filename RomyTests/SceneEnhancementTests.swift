@@ -10,7 +10,7 @@ struct SceneEnhancementTests {
     private let cafe = ProposalPlace(name: "喫茶店", address: "神戸市中央区1-1", latitude: 34.6995, longitude: 135.191)
 
     private func request(note: String = "") -> SceneRequest {
-        SceneRequest(id: UUID(), plans: [], states: [.wantSit], strength: nil, freeDay: 1, note: note)
+        SceneRequest(id: UUID(), plans: [], states: [.tired], strength: nil, freeDay: 1, note: note)
     }
     private var routes: SceneRoutes {
         SceneRoutes { _, _ in SceneRoute(minutes: 4, polyline: MKPolyline()) }
@@ -43,7 +43,7 @@ struct SceneEnhancementTests {
     @Test func allDonePlansAreKeptAndNotMadeIntoAnArtificialCurrentPlan() throws {
         let done = ItineraryItem(title: "学校", day: 1, order: 0, kind: .sight)
         done.doneAt = .now
-        let request = SceneRequest(id: UUID(), plans: [done.snapshot()], states: [.wantSit], strength: nil, freeDay: 1)
+        let request = SceneRequest(id: UUID(), plans: [done.snapshot()], states: [.tired], strength: nil, freeDay: 1)
         let input = try request.input(origin: origin, nowMinutes: 840, chosenMinutes: 60).get()
         #expect(request.current == nil)
         #expect(input.end == .chosen)
@@ -61,7 +61,7 @@ struct SceneEnhancementTests {
         #expect(total.steps.last?.leaveMinutes == 870)
         #expect(total.sitMinutes == 26)
         let fixed = SceneInput(nowMinutes: 840, origin: origin, stay: nil,
-                               end: .plan(title: "予約", place: cafe), endMinutes: 870, states: [.wantSit], strength: nil,
+                               end: .plan(title: "予約", place: cafe), endMinutes: 870, states: [.tired], strength: nil,
                                preferences: ScenePreferences(restMinutes: 30, totalMinutes: 120))
         let late = try #require(await ActionScene.build(fixed, search: { _ in [cafe] }, walking: { _, _ in 4 }).first)
         #expect(late.steps.last?.kind == .next)

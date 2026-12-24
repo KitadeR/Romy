@@ -17,6 +17,8 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
     }
 
     var isAllowed: Bool { status == .authorizedWhenInUse || status == .authorizedAlways }
+    /// 許可を待っても現在地が分かることはない状態。
+    var isDenied: Bool { status == .denied || status == .restricted }
 
     func start() {
         status = manager.authorizationStatus

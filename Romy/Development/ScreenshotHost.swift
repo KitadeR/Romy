@@ -12,10 +12,7 @@ struct ScreenshotHost: View {
             case 1:
                 TripCreationView(model: ScreenshotScene.creation()) { _ in }
             case 4:
-                StateTilesSheet(
-                    initial: [.tired, .heavyLuggage],
-                    initialStrength: .little,
-                    initiallyAskingStrength: true) { _, _ in }
+                ScreenshotRangeView()
             case 8:
                 ScreenshotAfterView()
             case 2, 3:

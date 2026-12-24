@@ -57,9 +57,51 @@ struct ActionTodayTests {
         #expect(ActionToday.shortArea("音更町") == "音更町")
     }
 
-    @Test func aStayThatOpensLaterSaysCheckIn() {
+    @Test func theNumbersStayAsInTheItinerary() {
         let plans = scene
-        #expect(ActionHomeSheet.line(for: plans[1]) == "ホテル ・ チェックイン")
-        #expect(ActionHomeSheet.line(for: plans[2]) == "お店")
+        plans[0].doneAt = .now
+        let today = ActionToday(plans: plans, day: 2, schedule: schedule(plans))
+        #expect(today.now?.number == 2)
+        #expect(today.remaining.map(\.number) == [3])
+    }
+
+    /// 今の予定はホテルで、15:00から16:00まで。次のお店は17:00に固定。
+    private var atTheHotel: ActionToday {
+        let plans = scene
+        plans[0].doneAt = .now
+        return ActionToday(plans: plans, day: 2, schedule: schedule(plans))
+    }
+
+    @Test func aLongWaitIsFreeTime() {
+        #expect(atTheHotel.moment(at: 14 * 60) == .free(untilNext: 60))
+        #expect(atTheHotel.moment(at: 14 * 60 + 45) == .free(untilNext: 15))
+        #expect(atTheHotel.moment(at: 14 * 60 + 46) == .heading(untilStart: 14))
+    }
+
+    @Test func aWaitTakenUpByTheMoveIsNotFreeTime() {
+        #expect(atTheHotel.moment(at: 14 * 60 + 30, travelMinutes: 15) == .free(untilNext: 30))
+        #expect(atTheHotel.moment(at: 14 * 60 + 30, travelMinutes: 16) == .heading(untilStart: 30))
+    }
+
+    @Test func aPlanCountsDownAndThenOnlyWaitsForItsMark() {
+        #expect(atTheHotel.moment(at: 15 * 60) == .during(left: 60))
+        #expect(atTheHotel.moment(at: 15 * 60 + 59) == .during(left: 1))
+        #expect(atTheHotel.moment(at: 16 * 60) == .during(left: nil))
+    }
+
+    @Test func aDayWithoutPlansIsNotADayThatIsOver() {
+        let none = ActionToday(plans: [], day: 2, schedule: schedule([]))
+        #expect(none.moment(at: 12 * 60) == .empty)
+        let plans = scene
+        for plan in plans { plan.doneAt = .now }
+        let over = ActionToday(plans: plans, day: 2, schedule: schedule(plans))
+        #expect(over.moment(at: 20 * 60) == .finished)
+    }
+
+    @Test func theFreeTimeAfterNowLeavesOutTheMoveAndShrinksWhenRunningLate() {
+        #expect(atTheHotel.freeAfterNow(at: 15 * 60 + 20) == 60)
+        #expect(atTheHotel.freeAfterNow(at: 15 * 60 + 20, travelMinutes: 20) == 40)
+        #expect(atTheHotel.freeAfterNow(at: 16 * 60 + 30) == 30)
+        #expect(atTheHotel.freeAfterNow(at: 16 * 60 + 50) == nil)
     }
 }

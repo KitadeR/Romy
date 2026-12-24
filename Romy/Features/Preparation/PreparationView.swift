@@ -7,7 +7,7 @@ struct PreparationView: View {
     let trip: Trip
     let onOpen: (ItineraryItem) -> Void
     let onBook: (ItineraryItem) -> Void
-    /// 「いまどうする？」: the same flow as the Action Home.
+    /// 「いまどうする？」: ホームへ移り、休む・食べる・荷物を預けるから選ぶ。
     let onAsk: () -> Void
     let onAddPlans: () -> Void
 
