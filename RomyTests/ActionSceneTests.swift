@@ -183,12 +183,33 @@ struct ActionSceneTests {
         #expect(locker.slackMinutes >= ActionGap.marginMinutes)
     }
 
-    @Test func noLockerWithoutHeavyLuggageOrWhenOnlyOneStopIsAllowed() async {
-        for input in [withoutStay([.tired], strength: .quite), withoutStay([.tired, .heavyLuggage], strength: .very)] {
-            let ways = await ActionScene.build(input, search: search, walking: walking)
-            #expect(!ways.isEmpty)
-            #expect(!ways.contains { $0.reason == .lockerWithoutStay })
-        }
+    @Test func noLockerWithoutHeavyLuggage() async {
+        let ways = await ActionScene.build(
+            withoutStay([.tired], strength: .quite), search: search, walking: walking
+        )
+        #expect(!ways.isEmpty)
+        #expect(!ways.contains { $0.reason == .lockerWithoutStay })
+    }
+
+    /// 「4分」や「近くだけ」と「荷物も預ける」は一緒に選べる。預ける分の立ち寄りは、歩く量の制限で外さない。
+    @Test(arguments: [TiredStrength.very, .cannotWalk])
+    func aLockerIsOfferedEvenWhenWalkingLittle(strength: TiredStrength) async throws {
+        let near = place("駅のロッカー", east: 0.0002)
+        let cafe = place("近い店", east: 0.0004)
+        let ways = await ActionScene.build(
+            withoutStay([.tired, .heavyLuggage], strength: strength),
+            search: { $0.text == "コインロッカー" ? [near] : $0.text == "カフェ" ? [cafe] : [] },
+            walking: { _, _ in 2 }
+        )
+        let locker = try #require(ways.first { $0.reason == .lockerWithoutStay })
+        #expect(locker.addedPlaces == 2)
+        // 歩ける分数の上限は、荷物があっても守る。
+        let far = await ActionScene.build(
+            withoutStay([.tired, .heavyLuggage], strength: strength),
+            search: { $0.text == "コインロッカー" ? [near] : $0.text == "カフェ" ? [cafe] : [] },
+            walking: { _, _ in 5 }
+        )
+        #expect(!far.contains { $0.reason == .lockerWithoutStay })
     }
 
     @Test(arguments: [
@@ -202,11 +223,10 @@ struct ActionSceneTests {
 
     @Test func veryTiredAddsOnlyOnePlace() async {
         let ways = await ActionScene.build(
-            input([.tired, .heavyLuggage], strength: .very), search: search, walking: walking
+            input([.tired], strength: .very), search: search, walking: walking
         )
         #expect(!ways.isEmpty)
         #expect(ways.allSatisfy { $0.addedPlaces <= 1 })
-        #expect(!ways.contains { $0.reason == .locker })
     }
 
     @Test func cannotWalkRestsOnlyNearHere() async {
@@ -252,7 +272,7 @@ struct ActionSceneTests {
         let locker = place("駅のロッカー", east: 0.001, north: -0.001)
         let withoutLocker: CandidateSearch = { $0.text == "カフェ" ? seats : [] }
         let withLocker: CandidateSearch = { $0.text == "カフェ" ? seats : $0.text == "コインロッカー" ? [locker] : [] }
-        for states in [Set<ActionState>([.wantSit]), [.heavyLuggage]] {
+        for states in [Set<ActionState>([.tired]), [.heavyLuggage]] {
             let ways = await ActionScene.build(chosenTime(states), search: withoutLocker, walking: walking)
             #expect(Set(ways.compactMap { $0.seatPlace?.name }) == ["近い店", "中間の店", "遠い店"])
         }

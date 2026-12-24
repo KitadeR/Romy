@@ -18,7 +18,7 @@ struct WishEvidenceTests {
 
     private func model(
         note: String = "抹茶のスイーツ", query: String? = "抹茶のスイーツ", shops: [ProposalPlace],
-        states: Set<ActionState> = [.wantSit], allowed: @escaping () -> Bool = { true },
+        states: Set<ActionState> = [.tired], allowed: @escaping () -> Bool = { true },
         wish: @escaping (ProposalPlace, String, UUID) async -> WishEvidence?
     ) -> ActionSceneModel {
         ActionSceneModel(

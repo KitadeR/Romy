@@ -1,56 +1,24 @@
 import Foundation
 
-/// How the person is, picked from the emoji tiles (Figma 26-02, adopted 2026-10-25). The first build has four;
-/// 「雨をよけたい」「時間が余った」 come when there is something behind them (2026-10-27).
+/// 今したいこと。ホームの「休む」「食べる」「荷物を預ける」から選び、重ねて選べる。
 enum ActionState: String, CaseIterable, Hashable {
-    case tired, heavyLuggage, hungry, wantSit
-
-    var emoji: String {
-        switch self {
-        case .tired: "😮‍💨"
-        case .heavyLuggage: "🧳"
-        case .hungry: "🍙"
-        case .wantSit: "☕"
-        }
-    }
+    case tired, heavyLuggage, hungry
 
     var label: String {
         switch self {
-        case .tired: "疲れた"
-        case .heavyLuggage: "荷物が重い"
-        case .hungry: "お腹がすいた"
-        case .wantSit: "座って休みたい"
+        case .tired: "休む"
+        case .heavyLuggage: "荷物を預ける"
+        case .hungry: "食べる"
         }
     }
-
-    /// Only being tired is asked how strongly (Figma 26-03); luggage is not.
-    var hasStrength: Bool { self == .tired }
 }
 
-/// How tired, from the slider (Figma 26-03・04). The steps and their numbers are provisional, to be tried and
-/// changed (Notion 02 §6-4, 2026-10-25).
+/// 休むときに、どこまで歩けるか。画面では疲れの強さではなく、歩く分数で聞く（`WalkRange`）。
+/// 段と数字は仮で、使いながら変える。
 enum TiredStrength: Int, CaseIterable, Comparable {
     case little, quite, very, cannotWalk
 
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-
-    var emoji: String {
-        switch self {
-        case .little: "🙂"
-        case .quite: "😮‍💨"
-        case .very: "🥵"
-        case .cannotWalk: "🫠"
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .little: "少し"
-        case .quite: "けっこう"
-        case .very: "かなり"
-        case .cannotWalk: "もう歩けない"
-        }
-    }
 
     /// One way, from where the person is; nil keeps the usual limit (`WalkLimit`).
     var oneWayCapMinutes: Int? {
@@ -73,37 +41,14 @@ enum TiredStrength: Int, CaseIterable, Comparable {
     /// 「今いる近くで座って休む案だけ」: the rest is looked for near where the person is, never near the stay.
     var restsNearHereOnly: Bool { self == .cannotWalk }
 
-    /// 「この段だと」 under the slider (Figma 26-03・04).
-    var whatChanges: [String] {
+    /// 範囲を選んだときに、何を探すかを1行で伝える。
+    func searchNote(withLuggage: Bool) -> String {
         switch self {
-        case .little: ["・いつもの範囲で探す"]
-        case .quite: ["・歩くのは片道7分まで", "・座れる所を優先"]
-        case .very: ["・歩くのは片道4分まで", "・座れる所だけ", "・立ち寄りは1か所"]
-        case .cannotWalk: ["・歩くのは次の予定へ向かう道だけ", "・今いる近くで座って休む案だけ"]
-        }
-    }
-}
-
-extension TiredStrength {
-    /// The words under the big emoji (Figma 26-03): 「けっこう疲れた」.
-    var phrase: String {
-        switch self {
-        case .little: "少し疲れた"
-        case .quite: "けっこう疲れた"
-        case .very: "かなり疲れた"
-        case .cannotWalk: "もう歩けない"
-        }
-    }
-
-    /// Each step up is felt once, stronger the higher it goes (Figma 26-03・04): the weight (light, medium, heavy) and
-    /// intensity (0 to 1) of `SensoryFeedback.impact(weight:intensity:)`
-    /// (SwiftUI, iOS 17; checked in the SDK 2026-10-27).
-    var impact: (weight: Int, intensity: Double) {
-        switch self {
-        case .little: (0, 0.5)
-        case .quite: (1, 0.7)
-        case .very: (2, 0.85)
-        case .cannotWalk: (2, 1.0)
+        case .little: "いつもの範囲で探します"
+        case .quite: "座れる所を先に探します"
+        // 荷物も預けるときは預け先にも寄るので、「だけ」とは書かない。
+        case .very: withLuggage ? "座れる所と、預けられる所を探します" : "座れる所だけを探します"
+        case .cannotWalk: "今いる近くで、座って休む所を探します"
         }
     }
 }

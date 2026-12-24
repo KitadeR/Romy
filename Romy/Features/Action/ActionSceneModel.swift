@@ -30,6 +30,14 @@ final class ActionSceneModel {
     private(set) var sessionID = UUID()
     /// 案を出す前に、近くの店の公式ページを読んでいる間の様子。
     private(set) var wishProgress: WishProgress?
+    /// 探している間に見つけた、歩ける範囲の店。
+    private var foundPlaces: [String: ProposalPlace] = [:]
+    /// そのうち地図に点で出す店。出した点は、調べ終わるまで消さない。
+    private var shownPlaces: [ProposalPlace] = []
+    private var checkedPlaces: Set<String> = []
+    private static let dotsShown = 12
+    /// 15分の円が入る地図で、点どうしが重ならない距離。
+    private static let dotSpacingMeters = 120.0
     private var wishFacts: [String: WishEvidence] = [:]
     @ObservationIgnored private var wishFactsItem: String?
     /// 待ち時間を延ばしすぎないよう、近い順にこの件数だけ読む。
@@ -76,6 +84,11 @@ final class ActionSceneModel {
         ways.first { $0.id == selectedID }
     }
 
+    /// 地図に出す店の点。徒歩の道か公式ページを調べ終えた店を黒くする。
+    var searchDots: [SearchDot] {
+        shownPlaces.map { SearchDot(place: $0, isChecked: checkedPlaces.contains($0.scenePlaceKey)) }
+    }
+
     /// 一言にあった、店にあるか確かめたい品。
     var wishItem: String? { WishItem.item(in: preferences.query) }
 
@@ -102,6 +115,11 @@ final class ActionSceneModel {
     func edit(states: Set<ActionState>, strength: TiredStrength?, note: String? = nil) {
         self.states = states
         self.strength = strength
+        // 前の条件の案を残すと、探し直すまでの一瞬だけ古い案が見える。
+        phase = .searching
+        ways = []
+        input = nil
+        selectedID = nil
         if let note, note != self.note {
             self.note = note
             // 一言を変更したときだけ新しいセッションにする。絞り直しではAIを呼び直さない。
@@ -141,6 +159,9 @@ final class ActionSceneModel {
         defer { if mine == generation { isRefining = false } }
         refinementMessage = nil
         wishProgress = nil
+        foundPlaces = [:]
+        shownPlaces = []
+        checkedPlaces = []
         if !keepsResults { selectedID = nil; ways = []; input = nil; luggageMessage = nil }
         searchFailed = false
         routeFailed = false
@@ -192,8 +213,14 @@ final class ActionSceneModel {
             let run = SceneSearchRun(search: search, routes: routes)
             let result = await ActionScene.build(
                 scene, search: { query in
-                    try await run.find(query).filter { !excluded.contains($0.scenePlaceKey) }
-                }, walking: run.walk, luggageCheck: { _ in known?.result ?? .unknown },
+                    let places = try await run.find(query).filter { !excluded.contains($0.scenePlaceKey) }
+                    self.showFound(places, in: scene, generation: mine)
+                    return places
+                }, walking: { from, to in
+                    let minutes = await run.walk(from, to)
+                    self.showChecked(to, generation: mine)
+                    return minutes
+                }, luggageCheck: { _ in known?.result ?? .unknown },
                 wishCheck: wishCheck(for: scene, generation: mine)
             )
             guard !Task.isCancelled, mine == generation else { return }
@@ -227,6 +254,28 @@ final class ActionSceneModel {
         }
     }
 
+    private func showFound(_ places: [ProposalPlace], in scene: SceneInput, generation mine: Int) {
+        guard mine == generation else { return }
+        let radius = ActionScene.searchRadius(for: scene)
+        let inside = places.filter { scene.origin.meters(to: $0) <= radius }
+            .sorted { scene.origin.meters(to: $0) < scene.origin.meters(to: $1) }
+        for place in inside where foundPlaces.updateValue(place, forKey: place.scenePlaceKey) == nil {
+            // 駅前では近い店が一か所に固まる。点が重ならない店を選び、範囲の全体を探したと分かるようにする。
+            let isApart = shownPlaces.allSatisfy { $0.meters(to: place) >= Self.dotSpacingMeters }
+            if isApart, shownPlaces.count < Self.dotsShown { shownPlaces.append(place) }
+        }
+    }
+
+    private func showChecked(_ place: ProposalPlace, generation mine: Int) {
+        guard mine == generation else { return }
+        let key = place.scenePlaceKey
+        checkedPlaces.insert(key)
+        // 宿や次の予定までの道も調べるが、点は見つけた店だけに出す。
+        if let found = foundPlaces[key], !shownPlaces.contains(where: { $0.scenePlaceKey == key }) {
+            shownPlaces.append(found)
+        }
+    }
+
     /// 希望の品があり、送ることに同意しているときだけ、店の公式ページを読む。
     private func wishCheck(for scene: SceneInput, generation mine: Int) -> ActionScene.WishCheck? {
         guard let item = WishItem.item(in: scene.preferences.query), wishAllowed() else { return nil }
@@ -246,9 +295,7 @@ final class ActionSceneModel {
         let targets = places.filter { $0.website != nil }.prefix(Self.wishPagesRead)
         let unread = targets.filter { wishFacts[$0.scenePlaceKey] == nil }
         if !unread.isEmpty, mine == generation {
-            wishProgress = WishProgress(
-                item: item, places: Array(places.prefix(10)), reading: unread.count, finished: []
-            )
+            wishProgress = WishProgress(item: item, reading: unread.count, finished: [])
         }
         let check = ai.wish
         await withTaskGroup(of: (String, WishEvidence?).self) { group in
@@ -260,6 +307,7 @@ final class ActionSceneModel {
                 guard mine == generation, !Task.isCancelled else { continue }
                 if let fact { wishFacts[key] = fact }
                 wishProgress?.finished.insert(key)
+                if let place = places.first(where: { $0.scenePlaceKey == key }) { showChecked(place, generation: mine) }
             }
         }
         return Set(targets.map(\.scenePlaceKey).filter { wishFacts[$0]?.isWritten == true })
@@ -322,7 +370,8 @@ final class ActionSceneModel {
             stops[index] = ActionScene.Planned(step.kind, place.name, place)
             let reason = option.way.reason == .leastWalk ? SceneWay.Reason.otherSeat : option.way.reason
             guard let way = await ActionScene.timed(reason, stops, input: input, walking: run.walk),
-                  ActionScene.meetsWalkingLimits(way, strength: input.strength, walkLimit: input.preferences.walkMinutes) else { continue }
+                  ActionScene.meetsWalkingLimits(way, strength: input.strength, walkLimit: input.preferences.walkMinutes,
+                                                 hasHeavyLuggage: input.hasHeavyLuggage) else { continue }
             result.choices.append(SceneReplacement(optionID: option.id, generation: basis, index: index,
                                                   original: step.place, place: place, way: way))
             if result.choices.count == ActionScene.waysShown { break }
@@ -411,7 +460,6 @@ private final class SceneSearchRun {
         guard input.hasHeavyLuggage,
               !ways.contains(where: { $0.steps.contains { [.dropLuggage, .lockerDrop].contains($0.kind) } })
         else { return nil }
-        guard ActionScene.looksForLocker(input.strength) else { return "歩く量を減らすため、ロッカーは探していません" }
         // 調べられなかったときは再検索のボタンが出る。「なかった」とは言わない。
         guard !searchFailed, !routeFailed else { return nil }
         let lockers = found.filter { $0.0.text == ActionScene.lockerChip.query }.flatMap(\.1)
@@ -437,7 +485,6 @@ extension ProposalPlace {
 /// 近くの店の公式ページを読んでいる間に見せる進み具合。
 struct WishProgress: Equatable {
     let item: String
-    let places: [ProposalPlace]
     let reading: Int
     var finished: Set<String>
 }

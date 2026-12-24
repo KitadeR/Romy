@@ -72,6 +72,15 @@ struct SceneRequest: Identifiable {
         ))
     }
 
+    /// 今から使える時間。区切りの決め方は場所によらないので、現在地が分かる前でも出せる。
+    func availableMinutes(nowMinutes: Int, chosenMinutes: Int) -> Int {
+        let anywhere = ProposalPlace(name: "", latitude: 0, longitude: 0)
+        guard case let .success(scene) = input(
+            origin: anywhere, nowMinutes: nowMinutes, chosenMinutes: chosenMinutes
+        ) else { return chosenMinutes }
+        return max(0, scene.endMinutes - nowMinutes)
+    }
+
     func ahead(nowMinutes: Int) -> Ahead? {
         if freeDay != nil { return Ahead(between: [], stay: nil, next: nil) }
         guard let index = plans.firstIndex(where: { $0.id == id }) else { return nil }

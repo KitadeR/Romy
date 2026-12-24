@@ -198,7 +198,8 @@ enum ActionScene {
         for (reason, steps) in plans {
             let all = steps + (input.next.map { [Planned(.next, $0.title, $0.place)] } ?? [])
             guard let way = await timed(reason, all, input: input, walking: walking),
-                  meetsWalkingLimits(way, strength: input.strength, walkLimit: input.preferences.walkMinutes) else { continue }
+                  meetsWalkingLimits(way, strength: input.strength, walkLimit: input.preferences.walkMinutes,
+                                     hasHeavyLuggage: input.hasHeavyLuggage) else { continue }
             ways.append(way)
         }
         nameLeastWalkingRest(&ways)
@@ -221,8 +222,12 @@ enum ActionScene {
                             query: query, category: category)
     }
 
-    static func meetsWalkingLimits(_ way: SceneWay, strength: TiredStrength?, walkLimit: Int? = nil) -> Bool {
-        guard way.addedPlaces <= (strength?.maxAddedPlaces ?? 2) else { return false }
+    /// 荷物を預けると決めたときは、預ける所と休む所の2か所までは認める。1か所だけだと、預ける案が出せない。
+    static func meetsWalkingLimits(
+        _ way: SceneWay, strength: TiredStrength?, walkLimit: Int? = nil, hasHeavyLuggage: Bool = false
+    ) -> Bool {
+        let places = max(strength?.maxAddedPlaces ?? 2, hasHeavyLuggage ? 2 : 0)
+        guard way.addedPlaces <= places else { return false }
         guard let cap = [strength?.oneWayCapMinutes, walkLimit].compactMap({ $0 }).min() else { return true }
         return !way.steps.contains {
             [.rest, .eat, .dropLuggage, .lockerDrop].contains($0.kind) && $0.walkBeforeMinutes > cap
@@ -305,7 +310,6 @@ enum ActionScene {
         _ input: SceneInput, seatsHere: [ProposalPlace], seatKind: SceneStep.Kind, radius: Double,
         search: CandidateSearch
     ) async -> [Planned]? {
-        guard looksForLocker(input.strength) else { return nil }
         let found = await ActionCandidates.gather(
             for: lockerChip, near: input.origin, radiusMeters: radius, search: search
         ).places
@@ -316,11 +320,6 @@ enum ActionScene {
             Planned(seatKind, seat.name, seat),
             Planned(.lockerPickUp, locker.name, locker)
         ]
-    }
-
-    /// ロッカーに寄ると立ち寄りが2か所になるので、1か所までの段では探さない。
-    static func looksForLocker(_ strength: TiredStrength?) -> Bool {
-        (strength?.maxAddedPlaces ?? 2) >= 2 && !(strength?.restsNearHereOnly ?? false)
     }
 
     /// 地図の「コインロッカー」には、荷物を預けられないものや、改札の中のものも混ざる。
@@ -411,7 +410,7 @@ enum ActionScene {
             // 食事だけなら、残りの時間をすべて店で過ごすことにはしない。チェックイン待ちのときは、
             // 宿の前で待たないよう店で過ごす。
             let onlyMeal = planned[seat].kind == .eat && checkInIndex == nil
-                && input.states.isDisjoint(with: [.tired, .wantSit])
+                && !input.states.contains(.tired)
             stays[seat] += onlyMeal ? min(spare, mealMinutes - stays[seat]) : spare
         }
 

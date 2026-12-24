@@ -10,7 +10,7 @@ struct SceneHoursLoadingTests {
         let date = Date()
         var pending: CheckedContinuation<SceneHours?, Never>?
         let model = ActionSceneModel(
-            request: SceneRequest(id: UUID(), plans: [], states: [.wantSit], strength: nil,
+            request: SceneRequest(id: UUID(), plans: [], states: [.tired], strength: nil,
                                   freeDay: 1, searchDate: date),
             routes: SceneRoutes { _, _ in SceneRoute(minutes: 4, polyline: MKPolyline()) },
             search: { _ in [cafe] },

@@ -71,8 +71,6 @@ struct AppShell: View {
     @State private var highlighted: Set<UUID> = []
     /// The note to show once the proposal has closed and the itinerary is open (段階6).
     @State private var appliedNote: ShellNote?
-    /// 「いまどうする？」 from 準備: Home opens the emoji tiles, as its own card does.
-    @State private var askRequested = false
     /// Travel times between plans; kept here so they stay when the tab changes.
     @State private var travel = TravelTimes()
 
@@ -134,8 +132,7 @@ struct AppShell: View {
                 onToggleDone: toggleDone,
                 onAddPlans: { sheet = .plan(day: actionDay) },
                 onApplyScene: applyScene,
-                onSceneApplied: showAppliedScene,
-                askRequested: $askRequested
+                onSceneApplied: showAppliedScene
             )
         case .home:
             PlanHomeSheet(
@@ -157,10 +154,8 @@ struct AppShell: View {
                 trip: trip,
                 onOpen: { openPlan($0.id, actions) },
                 onBook: toggleBooked,
-                onAsk: {
-                    askRequested = true
-                    tab = .home
-                },
+                // 休む・食べる・荷物を預けるは、ホームの今の予定のそばで選ぶ。
+                onAsk: { tab = .home },
                 onAddPlans: { sheet = .plan(day: nil) }
             )
         case .itinerary:
