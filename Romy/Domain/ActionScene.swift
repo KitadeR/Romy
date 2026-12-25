@@ -72,6 +72,10 @@ struct SceneWay: Equatable {
     let carryMinutes: Int
 
     var leavesLuggageAtStay: Bool { steps.contains { $0.kind == .dropLuggage } }
+    /// 荷物を預ける場所がある。ロッカーは空きが分からなくても数え、預かってもらえるか分からない宿は数えない。
+    var letsLuggageGo: Bool {
+        steps.contains { $0.kind == .lockerDrop || ($0.kind == .dropLuggage && !$0.isUnknown) }
+    }
 
     /// The same way once the stay is known to keep luggage: 「先に荷物を手放して…」 and no 「？」 on the drop.
     /// The times do not change; the order is only made again the next time (Figma 23 2版 02).
@@ -460,8 +464,9 @@ enum ActionScene {
 
     // MARK: - ⑥ Putting the ways in order
 
-    /// Ways that fit first. With heavy luggage, the one that lets it go soonest; otherwise, the longest sit and
-    /// then the least walk. 希望の品を確認できた案は、間に合う案の中で先にする。 A way resting on 「？」 is never first while a way without one is there.
+    /// Ways that fit first. With heavy luggage, the ones that let it go, soonest first; otherwise, the longest sit
+    /// and then the least walk. 希望の品を確認できた案は、間に合う案の中で先にする。 A way resting on 「？」 is never first
+    /// while a way without one is there, except a locker when the luggage is what was asked about.
     static func order(_ ways: [SceneWay], heavyLuggage: Bool, wished: Set<String> = []) -> [SceneWay] {
         func hasWish(_ way: SceneWay) -> Bool {
             way.steps.contains { [.rest, .eat].contains($0.kind) && wished.contains($0.place.scenePlaceKey) }
@@ -470,11 +475,14 @@ enum ActionScene {
             if lhs.fits != rhs.fits { return lhs.fits }
             if !lhs.fits { return lhs.shortfallMinutes < rhs.shortfallMinutes }
             if hasWish(lhs) != hasWish(rhs) { return hasWish(lhs) }
+            if heavyLuggage, lhs.letsLuggageGo != rhs.letsLuggageGo { return lhs.letsLuggageGo }
             if heavyLuggage, lhs.carryMinutes != rhs.carryMinutes { return lhs.carryMinutes < rhs.carryMinutes }
             if lhs.sitMinutes != rhs.sitMinutes { return lhs.sitMinutes > rhs.sitMinutes }
             return lhs.walkMinutes < rhs.walkMinutes
         }
         guard let first = sorted.first, first.hasUnknown,
+              // 空きは行くまで分からない。後ろに回すと、預けたい人にいつも預けない案を先に見せることになる。
+              !(heavyLuggage && first.letsLuggageGo),
               let known = sorted.firstIndex(where: { !$0.hasUnknown && $0.fits == first.fits })
         else { return sorted }
         var result = sorted
