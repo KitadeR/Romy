@@ -101,8 +101,10 @@ struct ActionSceneTests {
         #expect(!first.endsAtPlan)
     }
 
+    /// 宿が預かってくれるか分からないだけのときは、預けない案を先にする。
     @Test func withAnUnknownDropTheWayThatDoesNotNeedItComesFirst() async {
-        let ways = await ActionScene.build(input([.tired, .heavyLuggage]), search: search, walking: walking)
+        let withoutLocker: CandidateSearch = { [search] in $0.text == "コインロッカー" ? [] : try await search($0) }
+        let ways = await ActionScene.build(input([.tired, .heavyLuggage]), search: withoutLocker, walking: walking)
         #expect(ways.first?.reason == .leastWalk)
         #expect(ways.contains { $0.reason == .dropIfAllowed })
         #expect(ways.first?.hasUnknown == false)
@@ -135,7 +137,13 @@ struct ActionSceneTests {
         #expect(rest.leaveMinutes + checkIn.walkBeforeMinutes <= 15 * 60 + 1)
     }
 
-    @Test func aLockerIsAlwaysUnknownAndNeverFirst() async {
+    @Test func aLockerComesBeforeAStayThatMayNotKeepLuggage() async {
+        let ways = await ActionScene.build(input([.tired, .heavyLuggage]), search: search, walking: walking)
+        #expect(ways.first?.reason == .locker)
+        #expect(ways.first?.hasUnknown == true)
+    }
+
+    @Test func aLockerIsAlwaysUnknownAndComesAfterAStayKnownToKeepLuggage() async {
         let ways = await ActionScene.build(
             input([.tired, .heavyLuggage]), search: search, walking: walking, luggageCheck: { _ in .official }
         )
@@ -171,8 +179,8 @@ struct ActionSceneTests {
         #expect(locker.steps.map(\.kind) == [.lockerDrop, .rest, .lockerPickUp])
         #expect(locker.steps.last?.leaveMinutes == 15 * 60 + 30)
         #expect(locker.fits)
-        // 空きが分からない案は先頭にしない。
-        #expect(ways.first?.reason == .leastWalk)
+        // 空きは分からなくても、預けたい人には預けられる案を先に見せる。
+        #expect(ways.first?.reason == .lockerWithoutStay)
     }
 
     @Test func theLockerWayReachesTheNextPlanWithTheLuggage() async throws {
@@ -258,8 +266,7 @@ struct ActionSceneTests {
         ).first)
         #expect(meal.sitMinutes == ActionScene.mealMinutes)
         #expect(meal.fits)
-        #expect(meal.metricsText.contains("滞在 約1時間"))
-        #expect(!meal.metricsText.contains("休憩"))
+        #expect(meal.isMealOnly)
         // 休みたいときは、食事のあとも店で休む時間に入れる。
         let rest = try #require(await ActionScene.build(
             chosenTime([.hungry, .tired]), search: search, walking: walking
@@ -325,5 +332,48 @@ struct ActionSceneTests {
             [way(.dropIfAllowed, slack: 15, unknown: true), way(.leastWalk, slack: 15)], heavyLuggage: true
         )
         #expect(unknownFirst.first?.reason == .leastWalk)
+    }
+
+    @Test func aLockerThatMakesThePersonLateIsNotFirst() {
+        func way(_ reason: SceneWay.Reason, _ kind: SceneStep.Kind, slack: Int) -> SceneWay {
+            let step = SceneStep(
+                kind: kind, title: "", place: origin, walkBeforeMinutes: 0, arriveMinutes: 0, startMinutes: 0,
+                leaveMinutes: 0, isUnknown: kind == .lockerDrop
+            )
+            return SceneWay(
+                reason: reason, steps: [step], walkMinutes: 10, sitMinutes: 60, slackMinutes: slack, carryMinutes: 0
+            )
+        }
+        let late = [way(.lockerWithoutStay, .lockerDrop, slack: -1), way(.leastWalk, .rest, slack: 8)]
+        #expect(ActionScene.order(late, heavyLuggage: true).map(\.reason) == [.leastWalk, .lockerWithoutStay])
+        let inTime = [way(.leastWalk, .rest, slack: 8), way(.lockerWithoutStay, .lockerDrop, slack: 8)]
+        #expect(ActionScene.order(inTime, heavyLuggage: true).first?.reason == .lockerWithoutStay)
+        // 荷物を預けたいと言っていないときは、空きの分からない案を先頭にしない。
+        #expect(ActionScene.order(inTime, heavyLuggage: false).first?.reason == .leastWalk)
+    }
+
+    /// 比べる地図には店と預け先だけを収め、遠い行き先は向きと時間で伝える。
+    @Test func theMapFramesOnlyTheStopsBeforeTheNextPlan() async throws {
+        let input = withoutStay([.heavyLuggage], end: .plan(title: "お店", place: dinner))
+        let ways = await ActionScene.build(input, search: search, walking: walking)
+        let locker = try #require(ways.first { $0.reason == .lockerWithoutStay })
+        #expect(locker.stopsToCompare.map(\.kind) == [.lockerDrop, .rest, .lockerPickUp])
+        let heading = try #require(locker.heading)
+        #expect(heading.title == "お店")
+        #expect(heading.walkMinutes == locker.steps.last?.walkBeforeMinutes)
+    }
+
+    /// すぐ宿に入る案では、宿そのものを地図に収める。
+    @Test func theStayIsFramedWhenItIsTheOnlyStop() async throws {
+        let ways = await ActionScene.build(input([.tired], now: 15 * 60 + 30), search: search, walking: walking)
+        let way = try #require(ways.first)
+        #expect(way.stopsToCompare.map(\.kind) == [.checkIn])
+        #expect(way.heading?.title == "お店")
+    }
+
+    @Test func theHeadingIsCountedClockwiseFromNorth() {
+        #expect(abs(origin.degrees(to: place("北", east: 0, north: 0.001))) < 0.5)
+        #expect(abs(origin.degrees(to: place("東", east: 0.001)) - 90) < 0.5)
+        #expect(abs(origin.degrees(to: place("西", east: -0.001)) - 270) < 0.5)
     }
 }

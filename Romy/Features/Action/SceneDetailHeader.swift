@@ -5,11 +5,6 @@ struct SceneDetailHeader: View {
     let way: SceneWay
     let dayColor: Color
 
-    /// 宿で休む時間は食事に含めない。
-    private var isMealOnly: Bool {
-        way.steps.contains { $0.kind == .eat } && !way.steps.contains { $0.kind == .rest || $0.kind == .checkIn }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: TimeLineLayout.reach) {
             HStack(alignment: .center, spacing: TimeLineLayout.rowSpacing) {
@@ -17,7 +12,7 @@ struct SceneDetailHeader: View {
                     .font(Theme.jp(12, .bold))
                     .padding(.trailing, 6)
                     .frame(width: TimeLineLayout.timeWidth, alignment: .trailing)
-                title
+                way.lengthTitle(number: 40, unit: 22, word: 20)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                     .padding(.leading, 14)
@@ -37,11 +32,5 @@ struct SceneDetailHeader: View {
             .padding(.leading, 14)
             .modifier(OnDayLine(style: .dotted(Theme.ink)))
         }
-    }
-
-    private var title: Text {
-        guard way.sitMinutes > 0 else { return Text(way.reason.headline).font(Theme.jp(22, .bold)) }
-        let length = DurationText.large(minutes: way.sitMinutes, number: 40, unit: 22)
-        return Text("\(length)\(Text(isMealOnly ? " 過ごせる" : " 休める").font(Theme.jp(20, .bold)))")
     }
 }

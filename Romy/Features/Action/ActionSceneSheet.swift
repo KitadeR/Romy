@@ -112,6 +112,8 @@ struct ActionSceneSheet: View {
         if let input = model.input, !model.ways.isEmpty {
             SceneComparison(model: model, input: input, position: $position) { id in
                 path.append(.detail(id))
+            } refine: { kind in
+                refine(kind)
             } header: {
                 controls
             } notice: {
@@ -151,23 +153,33 @@ struct ActionSceneSheet: View {
                 HStack(spacing: 10) {
                     Button(action: startEditing) {
                         HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(model.input.map { $0.origin.name + "周辺" } ?? "候補を比べる")
-                                    .font(Theme.jp(16, .bold))
-                                Text(conditionSummary).font(Theme.jp(12, .medium))
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    conditionTitle.lineLimit(1)
+                                    conditionDetail.lineLimit(1)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    conditionTitle
+                                    conditionDetail
+                                }
                             }
                             Spacer(minLength: 6)
                             Image(systemName: "pencil").accessibilityHidden(true)
                         }
-                        .multilineTextAlignment(.leading).padding(.horizontal, 8)
+                        .multilineTextAlignment(.leading).padding(.horizontal, 8).frame(minHeight: 34)
                     }
                     .buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 20)).controlSize(.regular)
                     .accessibilityHint("条件を編集")
                     SceneCloseButton { dismiss() }
                 }
             }
-            if !model.ways.isEmpty { refinementControls }
-            conditionChips
+            // どちらもないときに空の段を残すと、見出しの下に余白だけが空く。
+            if showsLengthControl || !model.preferences.captions.isEmpty {
+                HStack(spacing: 8) {
+                    lengthControl
+                    conditionChips
+                }
+            }
         }
     }
 
@@ -175,6 +187,24 @@ struct ActionSceneSheet: View {
         ActionState.allCases.filter(model.states.contains).map {
             $0 == .tired ? "\($0.label)・\(selectedRange.summary)" : $0.label
         }.joined(separator: "・")
+    }
+
+    private var conditionTitle: some View {
+        Text(conditionSummary.isEmpty ? "候補を比べる" : conditionSummary).font(Theme.jp(16, .bold))
+    }
+
+    /// どこから、いつまでの案か。現在地から探しているときは、分かりきっているので場所を書かない。
+    @ViewBuilder private var conditionDetail: some View {
+        if let input = model.input {
+            let start = input.origin.name == "現在地" ? nil : "\(input.origin.name)から"
+            let texts = [start, untilText(input)].compactMap(\.self)
+            if !texts.isEmpty {
+                Text(texts.joined(separator: " ・ "))
+                    .font(Theme.jp(13, .medium))
+                    .foregroundStyle(Theme.actionSecondary)
+                    .accessibilityLabel([start, caption(input)].compactMap(\.self).joined(separator: "、"))
+            }
+        }
     }
 
     /// What used to sit in a band under the cards, shown above them only while it applies.
@@ -363,29 +393,15 @@ private struct ChosenLengthSlider: View {
 
 // 画面の位置と、差し替え対象の立ち寄り先を区別して持つ。
 private extension ActionSceneSheet {
-    var refinementControls: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                Group {
-                    Button("もっと近く", systemImage: "location") { refine(.closer) }
-                    Button("ほかの候補", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") { refine(.others) }
-                }
-                .disabled(model.isRefining)
-                if let input = model.input { timeChip(input) }
-            }
-            .font(Theme.jp(13, .medium)).buttonStyle(.glass).controlSize(.regular)
-        }
-        .scrollIndicators(.hidden)
-        .scrollClipDisabled()
+    var showsLengthControl: Bool {
+        !model.ways.isEmpty && model.input?.end == .chosen && model.preferences.totalMinutes == nil
     }
 
-    /// The time the ways fill, next to the refinements (it used to sit in the band under the cards).
-    @ViewBuilder func timeChip(_ input: SceneInput) -> some View {
-        if let total = model.preferences.totalMinutes {
-            timeLabel("上限 " + DurationText.text(minutes: total))
-                .accessibilityLabel("使える時間 " + DurationText.text(minutes: total) + "、移動を含む上限")
-        } else if input.end == .chosen {
+    /// 旅程に終わりの時刻がないときだけ出す、すごす時間を変えるボタン。
+    @ViewBuilder var lengthControl: some View {
+        if showsLengthControl {
             Button(DurationText.text(minutes: model.chosenMinutes), systemImage: "clock") { editingLength = true }
+                .font(Theme.jp(13, .medium)).buttonStyle(.glass).controlSize(.regular)
                 .accessibilityLabel("すごす時間 " + DurationText.text(minutes: model.chosenMinutes))
                 .accessibilityHint("すごす時間を変える")
                 .popover(isPresented: $editingLength) {
@@ -394,25 +410,17 @@ private extension ActionSceneSheet {
                         revision += 1
                     }.padding().presentationCompactAdaptation(.popover)
                 }
-        } else {
-            timeLabel(untilText(input)).accessibilityLabel(caption(input))
         }
     }
 
-    /// 「15:00 京都駅まで」: the short form of `caption`, for the chip.
-    func untilText(_ input: SceneInput) -> String {
+    /// 「15:00 京都駅まで」。時間を自分で選んだときは、変えるボタンに出すので書かない。
+    func untilText(_ input: SceneInput) -> String? {
+        if let total = model.preferences.totalMinutes { return "上限 " + DurationText.text(minutes: total) }
         switch input.end {
-        case let .plan(title, _): "\(DaySchedule.clock(input.endMinutes)) \(title)まで"
-        case .checkIn: "\(DaySchedule.clock(input.endMinutes)) \(input.stay?.title ?? "宿")まで"
-        case .chosen: DurationText.text(minutes: model.chosenMinutes)
+        case let .plan(title, _): return "\(DaySchedule.clock(input.endMinutes)) \(title)まで"
+        case .checkIn: return "\(DaySchedule.clock(input.endMinutes)) \(input.stay?.title ?? "宿")まで"
+        case .chosen: return nil
         }
-    }
-
-    func timeLabel(_ text: String) -> some View {
-        Label(text, systemImage: "clock")
-            .lineLimit(1)
-            .padding(.horizontal, 14).frame(minHeight: 36)
-            .glassEffect(.regular, in: .capsule)
     }
 
     @ViewBuilder var conditionChips: some View {
