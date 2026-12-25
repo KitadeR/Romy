@@ -35,6 +35,8 @@ struct SceneApply {
     let skipped: [ItineraryItemSnapshot]
     /// The day as it was when searching.
     let basis: [ItineraryItemSnapshot]
+    /// 空き時間に入れるとき、その前に差し込む予定。
+    var beforeID: UUID?
 
     /// How long after the search its times are still put in as they are.
     static let freshMinutes = 10
@@ -44,23 +46,30 @@ struct SceneApply {
     ) -> Result<SceneApply, Problem> {
         guard way.fits else { return .failure(.doesNotFit) }
         guard (0...freshMinutes).contains(nowMinutes - searchedAtMinutes) else { return .failure(.tooLate) }
-        guard let day = request.freeDay ?? request.current?.day,
+        guard let day = request.day,
               let ahead = request.ahead(nowMinutes: searchedAtMinutes) else {
             return .failure(.changed)
         }
         let duration = request.currentStartMinutes.map { max(5, searchedAtMinutes - $0) }
             ?? request.current?.durationMinutes ?? 0
         var added = way.steps.compactMap { newPlan($0) }
-        if request.freeDay != nil, !added.isEmpty {
+        // 「今」の予定がないと、前の予定の終わりや1日の始まりから時刻が数えられてしまう。
+        if request.current == nil, !added.isEmpty {
             added[0].fixedStartMinutes = way.steps.first(where: \.isAdded)?.startMinutes
         }
+        let skipped = ahead.between.filter { $0.id != ahead.stay?.id }
+        let skippedIDs = Set(skipped.map(\.id))
+        // 見送る予定は旅程から外れるので、そのあとに残る最初の予定を目印にする。
+        let following = request.plans.drop { $0.id != request.upcoming?.id }
+            .first { $0.doneAt == nil && !skippedIDs.contains($0.id) }
         return .success(SceneApply(
             day: day,
             currentID: request.current?.id,
             currentDurationMinutes: duration,
             added: added,
-            skipped: ahead.between.filter { $0.id != ahead.stay?.id },
-            basis: request.plans
+            skipped: skipped,
+            basis: request.plans,
+            beforeID: following?.id
         ))
     }
 
@@ -157,8 +166,9 @@ extension Trip {
             item.travelMode = .walking
             return item
         }
-        let afterNow = (list.firstIndex { $0.id == change.currentID }).map { $0 + 1 } ?? list.count
-        list.insert(contentsOf: added, at: afterNow)
+        let place = list.firstIndex { $0.id == change.beforeID }
+            ?? list.firstIndex { $0.id == change.currentID }.map { $0 + 1 } ?? list.count
+        list.insert(contentsOf: added, at: place)
         for (index, plan) in list.enumerated() { plan.order = index }
         list.first { $0.id == change.currentID }?.durationMinutes = change.currentDurationMinutes
         return (added, before)

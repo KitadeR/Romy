@@ -198,6 +198,7 @@ final class ActionSceneModel {
         let updated = SceneRequest(
             id: request.id, plans: request.plans, states: states, strength: strength,
             currentStartMinutes: request.currentStartMinutes, freeDay: request.freeDay,
+            isBeforePlan: request.isBeforePlan, freeUntilMinutes: request.freeUntilMinutes,
             searchDate: request.searchDate, note: note
         )
         switch updated.input(origin: origin, nowMinutes: nowMinutes,

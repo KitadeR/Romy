@@ -9,6 +9,8 @@ enum TimeLineStyle {
     case dotted(Color)
     /// 今: painted down to the dot (`fraction` of the way through the plan), dotted below it.
     case progress(Color, fraction: Double)
+    /// いまから始まる線。上には何もなく、行の真ん中の点から下へ点線で続く。
+    case start(dot: Color, line: Color)
     case gray
 
     /// The style of the move row after a plan: the line goes on, but the dot stays with the plan.
@@ -58,6 +60,13 @@ struct TimeLine: View {
                     stroke(Theme.line, from: 0, to: height, dotted: false)
                 case .dotted(let color):
                     stroke(color, from: 0, to: height, dotted: true)
+                case .start(let dot, let line):
+                    let dotY = geometry.size.height / 2
+                    stroke(line, from: dotY, to: height, dotted: true)
+                    Circle()
+                        .fill(dot)
+                        .frame(width: 9, height: 9)
+                        .position(x: TimeLineLayout.lineX + 1, y: dotY)
                 case .progress(let color, let fraction):
                     let dotY = TimeLineLayout.dotY(fraction: fraction, rowHeight: geometry.size.height)
                     stroke(color, from: 0, to: dotY, dotted: false)
