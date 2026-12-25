@@ -35,6 +35,8 @@ struct ActionSceneSheet: View {
     @State private var position: MapCameraPosition = .automatic
     @State private var replacing: StopSelection?
     @State private var editingLength = false
+    /// 旅程の変わる所を確かめるカードを、詳細に重ねているか。
+    @State private var checksChanges = false
     @State private var problem: SceneApply.Problem?
     /// Puts the confirmed way into the itinerary; returns why it could not, or nil once it is in.
     let onApply: (SceneApply) -> SceneApply.Problem?
@@ -245,23 +247,6 @@ struct ActionSceneSheet: View {
             if let option = model.ways.first(where: { $0.id == id }), let input = model.input {
                 detail(option, input: input)
             }
-        case let .preview(id):
-            if let option = model.ways.first(where: { $0.id == id }), let input = model.input {
-                ScrollView {
-                    ScenePreview(option: option, input: input, request: model.request, problem: problem,
-                                 hoursPermit: model.hoursPermit(option), checkingHours: model.isCheckingHours(for: option)) {
-                        apply(option, input: input)
-                    }.padding(20)
-                    if problem == .tooLate || problem == .changed {
-                        Button(problem == .changed ? "閉じて旅程に戻る" : "もう一度探す") {
-                            if problem == .changed { dismiss() } else { revision += 1 }
-                        }
-                    }
-                }
-                .toolbarVisibility(.visible, for: .navigationBar)
-                .navigationTitle("旅程を確認").navigationBarTitleDisplayMode(.inline)
-                .background(Theme.surface)
-            }
         }
     }
 
@@ -321,14 +306,14 @@ struct ActionSceneSheet: View {
             guard !Task.isCancelled else { return }
         }
         if refinement == nil {
-            path = []; replacing = nil; position = .automatic; problem = nil
+            path = []; replacing = nil; checksChanges = false; position = .automatic; problem = nil
         }
         let minutes = Trip.minutes(of: RomyClock.now, on: RomyClock.now, calendar: .current) ?? 0
         await model.refresh(origin: origin, nowMinutes: minutes, usesPlanPlace: fromPlan, refinement: refinement)
         refinement = nil
     }
 
-    /// 「この内容で旅程に入れる」: the itinerary changes only here, and only when it is still the one searched from.
+    /// 「旅程に入れる」: the itinerary changes only here, and only when it is still the one searched from.
     private func apply(_ option: SceneOption, input: SceneInput) {
         guard model.hoursPermit(option), !model.isCheckingHours(for: option) else { return }
         guard Calendar.current.isDateInToday(model.request.searchDate) else { problem = .tooLate; return }
@@ -456,7 +441,7 @@ private extension ActionSceneSheet {
             Button("この案で旅程を確認") {
                 UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                 problem = nil
-                path.append(.preview(option.id))
+                checksChanges = true
             }
             .buttonStyle(.glassProminent).buttonSizing(.flexible)
             .controlSize(.large).tint(Theme.ink)
@@ -465,7 +450,7 @@ private extension ActionSceneSheet {
             .padding(.horizontal, 20).padding(.bottom, 8)
         }
         .toolbarVisibility(.visible, for: .navigationBar)
-        // 名前は次の画面の「戻る」の読み上げに使う。画面では、先頭の大きな文字が見出しになる。
+        // 画面では、先頭の大きな文字が見出しになる。
         .navigationTitle("案の詳細").navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
         .toolbar {
@@ -483,6 +468,14 @@ private extension ActionSceneSheet {
         .sheet(item: $replacing) { stop in
             SceneReplacementSheet(model: model, option: option, index: stop.id)
         }
+        .sheet(isPresented: $checksChanges) {
+            SceneChangesCard(
+                changes: SceneChanges(way: option.way, request: model.request, input: input), problem: problem,
+                onApply: { apply(option, input: input) },
+                onSearchAgain: { checksChanges = false; revision += 1 },
+                onLeave: { dismiss() }
+            )
+        }
         .background(Theme.surface)
         .task(id: "\(option.way.seatPlace?.scenePlaceKey ?? "")-\(hoursConsent)") {
             if hoursConsent { await model.checkHours(for: option) }
@@ -499,7 +492,7 @@ private extension ActionSceneSheet {
         "\(fromPlan || chosenOrigin != nil || location.location != nil)-\(fromPlan)-\(revision)"
     }
 
-    enum Page: Hashable { case detail(String), preview(String) }
+    enum Page: Hashable { case detail(String) }
     struct StopSelection: Identifiable { let id: Int }
 }
 
