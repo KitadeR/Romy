@@ -1,6 +1,6 @@
 import Foundation
 
-/// What 「この内容で旅程に入れる」 does to today's itinerary (Notion 02 §6-4 決定 2026-10-27・確定したあとの旅程と
+/// What 「旅程に入れる」 does to today's itinerary (Notion 02 §6-4 決定 2026-10-27・確定したあとの旅程と
 /// 元に戻す, Figma 27). The way's plans go right after 今, 今 ends when the search was made, and the other plans
 /// before the fixed one go to 未定. The stay and the fixed plan stay as they are. Nothing is marked 済み, and a
 /// place whose luggage or seats were not checked is not written as checked.
@@ -57,7 +57,7 @@ struct SceneApply {
         if request.current == nil, !added.isEmpty {
             added[0].fixedStartMinutes = way.steps.first(where: \.isAdded)?.startMinutes
         }
-        let skipped = ahead.between.filter { $0.id != ahead.stay?.id }
+        let skipped = ahead.skipped
         let skippedIDs = Set(skipped.map(\.id))
         // 見送る予定は旅程から外れるので、そのあとに残る最初の予定を目印にする。
         let following = request.plans.drop { $0.id != request.upcoming?.id }
@@ -131,7 +131,7 @@ extension SceneStep {
     }
 }
 
-/// Where a plan was before 「この内容で旅程に入れる」, so 「元に戻す」 can put it back.
+/// Where a plan was before 「旅程に入れる」, so 「元に戻す」 can put it back.
 struct PlanPosition: Equatable {
     let id: UUID
     let day: Int?

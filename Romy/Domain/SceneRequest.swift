@@ -6,7 +6,7 @@ struct SceneRequest: Identifiable {
     let plans: [ItineraryItemSnapshot]
     let states: Set<ActionState>
     let strength: TiredStrength?
-    /// When 今 started on the day's schedule; 「この内容で旅程に入れる」 ends it at the time of the search.
+    /// When 今 started on the day's schedule; 「旅程に入れる」 ends it at the time of the search.
     var currentStartMinutes: Int?
     /// 予定がない日も、架空の「今」の予定を作らずに検索する。
     var freeDay: Int?
@@ -27,6 +27,9 @@ struct SceneRequest: Identifiable {
         let next: ItineraryItemSnapshot?
         /// When `next` starts.
         var nextStartMinutes: Int?
+
+        /// 見送って未定へ移す予定。宿は荷物を置いて泊まる所なので、寄らない案でも旅程に残す。
+        var skipped: [ItineraryItemSnapshot] { between.filter { $0.id != stay?.id } }
     }
 
     enum Issue: Error, Equatable {
