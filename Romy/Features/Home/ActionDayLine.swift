@@ -22,7 +22,7 @@ struct ActionDayLine: View {
         VStack(alignment: .leading, spacing: TimeLineLayout.reach) {
             switch moment {
             case .free(let minutes):
-                freeHeader { lengthText(minutes) }
+                freeHeader { DurationText.large(minutes: minutes) }
                 actions(caption: freeCaption)
                 if let next = today.now { planRow(next) }
             case .heading(let minutes):
@@ -74,17 +74,6 @@ struct ActionDayLine: View {
         Text(text).font(Theme.jp(28, .bold))
     }
 
-    /// 数字を大きく、単位を小さくして、残り時間が最初に目に入るようにする。
-    private func lengthText(_ minutes: Int) -> Text {
-        let (hours, rest) = DaySchedule.lengthParts(minutes)
-        func part(_ value: Int, _ unit: String) -> Text {
-            Text("\(Text("\(value)").font(Theme.latin(44, .bold)))\(Text(unit).font(Theme.jp(24, .bold)))")
-        }
-        if hours == 0 { return part(rest, "分") }
-        if rest == 0 { return part(hours, "時間") }
-        return Text("\(part(hours, "時間"))\(part(rest, "分"))")
-    }
-
     /// 移動の分まで空いているように読めると遅れるので、移動があるときは書き分ける。
     private var freeCaption: String {
         guard let next = today.now else { return "" }
@@ -104,7 +93,7 @@ struct ActionDayLine: View {
                     VStack(alignment: .leading, spacing: 4) {
                         // 長い名前が2行になっても、番号は1行目の横に置く。
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            badge(row.number).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+                            DayLineBadge(number: row.number, color: color).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
                             Text(row.item.title)
                                 .font(Theme.jp(24, .bold))
                                 .foregroundStyle(Theme.ink)
@@ -218,26 +207,7 @@ struct ActionDayLine: View {
         Button { onOpen(row.item) } label: {
             HStack(alignment: .top, spacing: TimeLineLayout.rowSpacing) {
                 times(row, top: 9)
-                HStack(spacing: 12) {
-                    badge(row.number)
-                    Text(row.item.title)
-                        .font(Theme.jp(16, .bold))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let kind = row.item.kind.label {
-                        Text(kind)
-                            .font(Theme.jp(11, .bold))
-                            .foregroundStyle(Theme.ink)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Theme.fill))
-                    }
-                }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 52)
-                .background(RoundedRectangle(cornerRadius: 18).fill(.white))
-                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.line, lineWidth: 1))
+                DayLinePlanCard(number: row.number, color: color, title: row.item.title, kind: row.item.kind)
             }
             .contentShape(.rect)
         }
@@ -252,47 +222,8 @@ struct ActionDayLine: View {
 
     // MARK: - 部品
 
-    /// 外で見る画面なので、旅程より濃い灰色にして読みやすくする。
     private func times(_ row: ActionToday.Row, top: CGFloat) -> some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            HStack(spacing: 2) {
-                if row.slot.isFixed { Image(systemName: "lock.fill").font(.system(size: 8)).accessibilityHidden(true) }
-                Text(DaySchedule.clock(row.slot.startMinutes))
-            }
-            .font(Theme.latin(12, row.slot.isFixed ? .bold : .medium))
-            .foregroundStyle(row.slot.isFixed ? Theme.ink : Theme.actionSecondary)
-            Text(DaySchedule.clock(row.slot.endMinutes))
-                .font(Theme.latin(11, .medium))
-                .foregroundStyle(Theme.secondary)
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
-        .padding(.top, top)
-        .frame(width: TimeLineLayout.timeWidth, alignment: .trailing)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "\(DaySchedule.clock(row.slot.startMinutes))から\(DaySchedule.clock(row.slot.endMinutes))"
-        )
-    }
-
-    private func badge(_ number: Int) -> some View {
-        Text("\(number)")
-            .font(Theme.latin(12, .bold))
-            .foregroundStyle(.white)
-            .frame(width: 22, height: 22)
-            .background(Circle().fill(color))
-            .accessibilityHidden(true)
-    }
-}
-
-/// 時刻のない行を予定のカードと同じ位置から始め、左に線を通す。
-private struct OnDayLine: ViewModifier {
-    let style: TimeLineStyle
-
-    func body(content: Content) -> some View {
-        content
-            .padding(.leading, TimeLineLayout.timeWidth + TimeLineLayout.rowSpacing)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background { TimeLine(style: style) }
+        DayLineTimes(start: row.slot.startMinutes, end: row.slot.endMinutes, isFixed: row.slot.isFixed)
+            .padding(.top, top)
     }
 }

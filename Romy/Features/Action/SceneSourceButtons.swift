@@ -40,7 +40,8 @@ struct SceneSourceButtons: View {
             Button("公式ページ", systemImage: "safari") { openURL(source) }.frame(minHeight: 44)
         }
         if place.placeID != nil {
-            Button("写真（Appleマップ）", systemImage: "photo.on.rectangle", action: openAppleCard).frame(minHeight: 44)
+            Button("写真", systemImage: "photo", action: openAppleCard).frame(minHeight: 44)
+                .accessibilityLabel("写真、Appleマップの店の案内を開く")
         }
     }
 

@@ -20,19 +20,27 @@ struct ScenePreview: View {
         return ahead.between.filter { $0.id != ahead.stay?.id }
     }
 
+    /// 時刻を決めていない予定は、予約のように見せない。
+    private var nextIsFixed: Bool {
+        request.ahead(nowMinutes: input.nowMinutes)?.next?.fixedStartMinutes != nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("\(option.id)  \(option.way.reason.headline)").font(Theme.jp(17, .bold))
-            Text(caption).font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(notes, id: \.self) { Text($0) }
+            }
+            .font(Theme.jp(13)).foregroundStyle(Theme.actionSecondary)
+            .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 10) {
-                row(time: input.nowMinutes, title: "📍 \(input.origin.name)", detail: currentDetail, tag: nil)
+                row(time: input.nowMinutes, title: input.origin.name, detail: currentDetail, tag: nil)
                 ForEach(Array(option.way.steps.enumerated()), id: \.offset) { _, step in
                     Text("徒歩 \(step.walkBeforeMinutes)分").font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
                         .padding(.leading, 60)
                     row(
                         time: step.kind == .next ? input.endMinutes : step.startMinutes,
-                        title: "\(step.kind.emoji) \(step.planTitle)", detail: detail(of: step), tag: tag(of: step)
+                        title: step.planTitle, detail: detail(of: step), tag: tag(of: step)
                     )
                 }
             }
@@ -58,23 +66,26 @@ struct ScenePreview: View {
         .foregroundStyle(Theme.ink)
     }
 
-    private var caption: String {
-        var parts: [String] = []
+    /// 旅程がどう変わるか。足す予定は下の行に「追加」と付くので、ここではくり返さない。
+    private var notes: [String] {
+        var notes: [String] = []
         switch input.end {
-        case let .plan(title, _): parts.append("\(DaySchedule.clock(input.endMinutes))の\(title)は動かさない")
+        case .plan(let title, _):
+            let start = DaySchedule.clock(input.endMinutes)
+            notes.append(nextIsFixed ? "\(start)の「\(title)」は動かしません" : "\(start)の「\(title)」までに入れます")
         case .checkIn: break
         case .chosen:
             let length = DurationText.text(minutes: input.endMinutes - input.nowMinutes)
-            parts.append("\(DaySchedule.clock(input.endMinutes))まで（\(length)）")
+            notes.append("\(DaySchedule.clock(input.endMinutes))まで（\(length)）")
         }
         if let opens = input.stay?.checkInMinutes, opens > input.nowMinutes {
-            parts.append("\(DaySchedule.clock(opens))より前はチェックインできない")
+            notes.append("チェックインは\(DaySchedule.clock(opens))からです")
         }
-        let names = added.map(\.planTitle).joined(separator: "・")
-        parts.append(added.isEmpty ? "足す予定：なし" : "足す予定：\(added.count)つ（\(names)）")
-        parts.append(skipped.isEmpty ? "見送る予定：なし" :
-            "見送る予定：\(skipped.map(\.title).joined(separator: "・"))（未定へ移します）")
-        return parts.joined(separator: " ・ ")
+        if added.isEmpty { notes.append("足す予定はありません") }
+        if !skipped.isEmpty {
+            notes.append("\(skipped.map { "「\($0.title)」" }.joined())は見送り、未定へ移します")
+        }
+        return notes
     }
 
     private var currentDetail: String? {
@@ -87,7 +98,7 @@ struct ScenePreview: View {
         case .dropLuggage: return step.isUnknown ? "預けられるかは未確認です" : nil
         case .lockerDrop: return "ロッカーの空きは分かりません"
         case .lockerPickUp: return nil
-        case .rest, .eat: return "約\(stay)（空席は未確認。営業時間は詳細の確認結果をご覧ください）"
+        case .rest, .eat: return "約\(stay) ・ 席の空きは未確認"
         case .checkIn: return "部屋で休む（約\(stay)）"
         case .next: return "\(DaySchedule.clock(step.arriveMinutes))に着く目安"
         }
@@ -96,7 +107,7 @@ struct ScenePreview: View {
     private func tag(of step: SceneStep) -> String? {
         switch step.kind {
         case .checkIn: input.stay?.checkInMinutes.map { "\(DaySchedule.clock($0))から" }
-        case .next: "予約"
+        case .next: nextIsFixed ? "予約" : nil
         default: "追加"
         }
     }

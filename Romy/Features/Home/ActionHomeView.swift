@@ -156,10 +156,10 @@ struct ActionHomeSheet: View {
     }
 
     private func ask(_ state: ActionState, today: ActionToday) {
+        let minutes = Trip.minutes(of: RomyClock.now, on: RomyClock.now, calendar: text.calendar) ?? 0
         proposing = SceneRequest(
-            id: today.now?.item.id ?? UUID(), plans: trip.items(on: today.day).map { $0.snapshot() },
-            states: [state], strength: nil, currentStartMinutes: today.now?.slot.startMinutes,
-            freeDay: today.now == nil ? today.day : nil
+            today: today, plans: trip.items(on: today.day).map { $0.snapshot() }, state: state,
+            nowMinutes: minutes, travelMinutes: today.now.map(travelMinutes) ?? 0
         )
     }
 

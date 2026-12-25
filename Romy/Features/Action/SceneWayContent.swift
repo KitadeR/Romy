@@ -1,19 +1,6 @@
 import MapKit
 import SwiftUI
 
-extension SceneStep.Kind {
-    var emoji: String {
-        switch self {
-        case .dropLuggage: "🧳"
-        case .rest: "☕"
-        case .eat: "🍙"
-        case .checkIn: "🏨"
-        case .lockerDrop, .lockerPickUp: "🔒"
-        case .next: "📍"
-        }
-    }
-}
-
 extension SceneWay {
     /// The place the way adds to sit in (a rest or a meal), whose picture leads the card.
     var seatPlace: ProposalPlace? {
@@ -34,13 +21,6 @@ extension SceneWay {
         }
         let kind = seatPlace == nil ? "宿" : "カフェ"
         return "\(kind)  ·  徒歩\(walkMinutes)分  ·  休憩 約\(DurationText.text(minutes: sitMinutes))"
-    }
-
-    /// 荷物を手放せるかが確かでないとき、何が分からないか。
-    var luggageUnknownCaption: String? {
-        if steps.contains(where: { $0.kind == .lockerDrop }) { return "ロッカーの空きは未確認" }
-        if steps.contains(where: { $0.kind == .dropLuggage && $0.isUnknown }) { return "宿で預けられるかは未確認" }
-        return nil
     }
 
     /// 荷物を先に手放す案の、預ける場所。
@@ -139,112 +119,6 @@ private struct LoadingShimmer: ViewModifier {
 
     func body(content: Content) -> some View {
         if isLoading { content.modifier(Shimmer()) } else { content }
-    }
-}
-
-/// 詳細の先頭。カードと同じ店名・時間を、写真と一緒に見せる。
-struct SceneWaySummary: View {
-    let option: SceneOption
-    @State private var picture = LookAroundPictureModel()
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                SceneLetter(id: option.id)
-                Text(option.way.seatPlace?.name ?? option.way.steps.first?.title ?? option.way.reason.headline)
-                    .font(Theme.jp(20, .bold))
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            Text(option.way.metricsText).font(Theme.jp(15, .bold)).monospacedDigit()
-            // Spare minutes only mean something when the way walks to a fixed plan at the end.
-            if !option.way.fits {
-                Text("\(option.way.shortfallMinutes)分足りません").font(Theme.jp(14, .bold))
-            } else if option.way.endsAtPlan {
-                Text("次の予定まで余裕\(option.way.slackMinutes)分")
-                    .font(Theme.jp(13)).foregroundStyle(Theme.actionSecondary)
-            }
-            if option.way.luggageDrop != nil {
-                Text(option.way.reason.headline).font(Theme.jp(13, .medium)).foregroundStyle(Theme.actionSecondary)
-            }
-            if let seat = option.way.seatPlace {
-                // 荷物の案は手順が多いので、写真を低くして手順を早く見せる。
-                LookAroundPicture(place: seat, kind: option.way.seatKind,
-                                  height: option.way.luggageDrop == nil ? 140 : 96, picture: picture)
-                    .id(seat.scenePlaceKey)
-            }
-        }
-        .foregroundStyle(Theme.ink)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// The real times and names behind the summary. It changes nothing; the itinerary changes only from `ScenePreview`.
-struct SceneStepList: View {
-    let option: SceneOption
-    let input: SceneInput
-    let onReplace: (Int) -> Void
-
-    /// 差し替えられる立ち寄り先。
-    private var seatIndex: Int? { option.way.steps.firstIndex { $0.kind == .rest || $0.kind == .eat } }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ViewThatFits(in: .horizontal) {
-                HStack { heading; Spacer(); replaceButton }
-                VStack(alignment: .leading, spacing: 8) { heading; replaceButton }
-            }
-            ForEach(Array(option.way.steps.enumerated()), id: \.offset) { _, step in
-                VStack(alignment: .leading, spacing: 6) {
-                    if step.walkBeforeMinutes > 0 {
-                        Text("徒歩 \(step.walkBeforeMinutes)分").font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
-                    }
-                    HStack(alignment: .top, spacing: 12) {
-                        Text(DaySchedule.clock(step.kind == .next ? input.endMinutes : step.startMinutes))
-                            .font(Theme.latin(13, .bold)).frame(minWidth: 48, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(step.kind.emoji) \(stepTitle(step))\(step.isUnknown ? " ？" : "")")
-                                .font(Theme.jp(15, .medium))
-                            if let note = note(step) {
-                                Text(note).font(Theme.jp(12)).foregroundStyle(Theme.actionSecondary)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .foregroundStyle(Theme.ink)
-    }
-
-    private var heading: some View {
-        Text("手順と時刻").font(Theme.jp(15, .bold)).accessibilityAddTraits(.isHeader)
-    }
-
-    @ViewBuilder private var replaceButton: some View {
-        if let seatIndex {
-            Button(option.way.seatKind == .eat ? "別の食事先を探す" : "別のカフェを探す") {
-                UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                onReplace(seatIndex)
-            }
-            .font(Theme.jp(14, .medium)).buttonStyle(.glass).tint(Theme.ink)
-            .frame(minHeight: 44)
-            .disabled(option.isUnavailable)
-        }
-    }
-
-    /// 同じロッカーが2回並ぶので、預けるのか受け取るのかを書く。
-    private func stepTitle(_ step: SceneStep) -> String {
-        step.kind == .lockerDrop || step.kind == .lockerPickUp ? step.planTitle : step.title
-    }
-
-    private func note(_ step: SceneStep) -> String? {
-        if step.kind == .next {
-            return "予約・固定の時刻は動かしません（\(DaySchedule.clock(step.arriveMinutes))到着の目安）"
-        }
-        guard step.kind == .checkIn, let opens = input.stay?.checkInMinutes else { return nil }
-        return "\(DaySchedule.clock(opens))から ・ 部屋で約"
-            + DurationText.text(minutes: step.leaveMinutes - step.startMinutes)
     }
 }
 

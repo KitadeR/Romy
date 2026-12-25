@@ -272,7 +272,8 @@ struct ActionSceneSheet: View {
         }
         switch input.end {
         case let .plan(title, _):
-            let next = "\(DaySchedule.clock(input.endMinutes)) \(title)（固定）"
+            let isFixed = model.request.ahead(nowMinutes: input.nowMinutes)?.next?.fixedStartMinutes != nil
+            let next = "\(DaySchedule.clock(input.endMinutes)) \(title)\(isFixed ? "（固定）" : "")"
             return stay.map { "次は \($0) ・ \(next)" } ?? "次は \(next)"
         case .checkIn:
             return "次は \(stay ?? "宿")（このあと時刻の決まった予定はありません）"
@@ -438,16 +439,10 @@ private extension ActionSceneSheet {
 
     func detail(_ option: SceneOption, input: SceneInput) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                SceneWaySummary(option: option)
-                SceneStatusSection(model: model, option: option, hoursAllowed: hoursConsent) { explainsHours = true }
-                if let place = option.way.seatPlace {
-                    SceneSourceButtons(place: place, wishSource: model.wishSource(at: place),
-                                       hoursSource: model.freshHours(at: place)?.sourcePage)
-                }
-                Divider()
-                SceneStepList(option: option, input: input) { replacing = StopSelection(id: $0) }
-            }.padding(20)
+            SceneDetailLine(model: model, option: option, input: input, hoursAllowed: hoursConsent) {
+                explainsHours = true
+            }
+            .padding(.horizontal, 20).padding(.bottom, 20)
         }
         .safeAreaInset(edge: .bottom) {
             Button("この案で旅程を確認") {
@@ -462,7 +457,21 @@ private extension ActionSceneSheet {
             .padding(.horizontal, 20).padding(.bottom, 8)
         }
         .toolbarVisibility(.visible, for: .navigationBar)
+        // 名前は次の画面の「戻る」の読み上げに使う。画面では、先頭の大きな文字が見出しになる。
         .navigationTitle("案の詳細").navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: .title)
+        .toolbar {
+            if let index = option.way.steps.firstIndex(where: { $0.kind == .rest || $0.kind == .eat }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { replace(index) } label: {
+                        Text(option.way.seatKind == .eat ? "別の食事先" : "別のカフェ").font(Theme.jp(14, .medium))
+                    }
+                    .tint(Theme.ink)
+                    .disabled(option.isUnavailable)
+                    .accessibilityLabel(option.way.seatKind == .eat ? "別の食事先を探す" : "別のカフェを探す")
+                }
+            }
+        }
         .sheet(item: $replacing) { stop in
             SceneReplacementSheet(model: model, option: option, index: stop.id)
         }
@@ -471,6 +480,11 @@ private extension ActionSceneSheet {
             if hoursConsent { await model.checkHours(for: option) }
             else if !promptedHours { promptedHours = true; explainsHours = true }
         }
+    }
+
+    func replace(_ index: Int) {
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        replacing = StopSelection(id: index)
     }
 
     var refreshKey: String {

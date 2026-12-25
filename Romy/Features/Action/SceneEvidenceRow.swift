@@ -7,6 +7,10 @@ struct SceneEvidenceRow: View {
     let title: String
     var detail: String?
     var isConfirmed = false
+    /// 確認済みを帯で目立たせるか。カードの中では、枠が重なるので帯を付けない。
+    var hasBand = true
+
+    private var showsBand: Bool { isConfirmed && hasBand }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -18,9 +22,9 @@ struct SceneEvidenceRow: View {
         }
         .foregroundStyle(isConfirmed ? Theme.ink : Theme.actionSecondary)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, isConfirmed ? 12 : 0)
-        .padding(.vertical, isConfirmed ? 9 : 2)
-        .background(isConfirmed ? Theme.fill : .clear, in: .rect(cornerRadius: 12))
+        .padding(.horizontal, showsBand ? 12 : 0)
+        .padding(.vertical, showsBand ? 9 : 2)
+        .background(showsBand ? Theme.fill : .clear, in: .rect(cornerRadius: 12))
         .accessibilityElement(children: .combine)
     }
 
@@ -34,10 +38,10 @@ struct SceneEvidenceRow: View {
 
 extension SceneEvidenceRow {
     /// 希望の品。詳細では、見つからなかったのか読んでいないのかまで伝える。
-    init(wish: WishMark, explains: Bool = false) {
+    init(wish: WishMark, explains: Bool = false, hasBand: Bool = true) {
         switch wish {
         case let .written(name, _):
-            self.init(symbol: "checkmark", title: name, detail: "公式ページに記載", isConfirmed: true)
+            self.init(symbol: "checkmark", title: name, detail: "公式ページに記載", isConfirmed: true, hasBand: hasBand)
         case let .unconfirmed(item, wasRead):
             let reason = wasRead ? "公式ページに記載が見つかりませんでした" : "公式ページは確認していません"
             self.init(symbol: "questionmark.circle", title: "\(item)があるかは未確認", detail: explains ? reason : nil)
