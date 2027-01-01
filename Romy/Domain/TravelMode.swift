@@ -76,7 +76,12 @@ struct TravelEstimate: Equatable {
     }
 
     init(seconds: TimeInterval, meters: Double) {
-        self.init(minutes: max(1, Int((seconds / 60).rounded())), meters: Int(meters.rounded()))
+        self.init(minutes: Self.minutes(seconds: seconds), meters: Int(meters.rounded()))
+    }
+
+    /// 案と旅程で数え方が違うと、旅程に入れたあとに時刻がずれる。遅れにくいように切り上げる。
+    static func minutes(seconds: TimeInterval) -> Int {
+        max(1, Int((seconds / 60).rounded(.up)))
     }
 
     /// Apple sometimes answers a short train move with a route far shorter than the straight line

@@ -1033,6 +1033,8 @@ struct TravelTimeTests {
     @Test func anEstimateIsWrittenInMinutesAndMeters() {
         #expect(TravelEstimate(seconds: 300, meters: 477).durationText == "5分")
         #expect(TravelEstimate(seconds: 20, meters: 40).minutes == 1)
+        #expect(TravelEstimate(seconds: 85, meters: 101).minutes == 2)
+        #expect(TravelEstimate(seconds: 120, meters: 150).minutes == 2)
         #expect(TravelEstimate(minutes: 60, meters: 900).durationText == "1時間")
         #expect(TravelEstimate(minutes: 65, meters: 900).durationText == "1時間5分")
         #expect(TravelEstimate(minutes: 5, meters: 900).distanceText == "900m")

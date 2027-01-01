@@ -49,6 +49,6 @@ enum MapKitActionSearch {
         request.destination = MKMapItem(location: end.location, address: nil)
         request.transportType = .walking
         guard let eta = try? await MKDirections(request: request).calculateETA() else { return nil }
-        return Int((eta.expectedTravelTime / 60).rounded(.up))
+        return TravelEstimate.minutes(seconds: eta.expectedTravelTime)
     }
 }

@@ -105,6 +105,44 @@ struct SceneFreeTimeTests {
         #expect(aquarium.fixedStartMinutes == 930)
     }
 
+    @Test func theItineraryShowsTheSameTimesAsTheWay() throws {
+        let container = try ModelContainer(
+            for: Trip.self, ItineraryItem.self, WishPlace.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = ModelContext(container)
+        let trip = Trip(name: "神戸旅行", isNameAuto: true, destinations: [], dates: .days(1))
+        context.insert(trip)
+        let aquarium = plan("水族館", order: 0, start: 980)
+        context.insert(aquarium)
+        aquarium.trip = trip
+        // ロッカーとカフェの間は、地図の答えが1分25秒の道。
+        let walk = TravelEstimate(seconds: 85, meters: 101).minutes
+        func step(_ kind: SceneStep.Kind, _ place: ProposalPlace, _ start: Int, _ leave: Int) -> SceneStep {
+            SceneStep(
+                kind: kind, title: place.name, place: place, walkBeforeMinutes: walk, arriveMinutes: start,
+                startMinutes: start, leaveMinutes: leave, isUnknown: false
+            )
+        }
+        let way = SceneWay(
+            reason: .lockerWithoutStay,
+            steps: [
+                step(.lockerDrop, here, 876, 881), step(.rest, cafe, 883, 937),
+                step(.lockerPickUp, here, 939, 944), step(.next, here, 965, 965)
+            ],
+            walkMinutes: 30, sitMinutes: 54, slackMinutes: 15, carryMinutes: 26
+        )
+        let change = try SceneApply.make(
+            way: way, request: request(trip.items(on: 1), now: 871), searchedAtMinutes: 871, nowMinutes: 872
+        ).get()
+        for item in trip.apply(change).added {
+            context.insert(item)
+            item.trip = trip
+        }
+        let schedule = trip.schedule(of: trip.items(on: 1)) { _, _ in walk }
+        #expect(schedule.slots.map(\.startMinutes) == [876, 883, 939, 980])
+    }
+
     @Test func aPlanLeftOutOnTheWayDoesNotPushTheRestToTheEndOfTheDay() throws {
         let container = try ModelContainer(
             for: Trip.self, ItineraryItem.self, WishPlace.self,
