@@ -70,7 +70,7 @@ final class SceneRoutes {
             try await directions.calculate()
         } onCancel: { directions.cancel() }
         guard let route = response.routes.first else { throw RouteError.unavailable }
-        return SceneRoute(minutes: Int((route.expectedTravelTime / 60).rounded(.up)), polyline: route.polyline)
+        return SceneRoute(minutes: TravelEstimate.minutes(seconds: route.expectedTravelTime), polyline: route.polyline)
     }
 
     private enum RouteError: Error { case unavailable }
